@@ -486,6 +486,18 @@ const { Monitor } = require('./src/monitor');
 const { Profile } = require('./src/profile');
 const fsPromises = require('node:fs/promises');
 const { tmpdir } = require('node:os');
+test('Packaging: electron-builder can write and read application metadata with the plist override', async t => {
+    const builder = path.dirname(require.resolve('app-builder-lib'));
+    const {savePlistFile, parsePlistFile} = require(path.join(builder,'util/plist.js'));
+    const dir = await fsPromises.mkdtemp(path.join(tmpdir(),'edex-plist-'));
+    t.after(() => fsPromises.rm(dir,{recursive:true,force:true}));
+    const file = path.join(dir,'Info.plist');
+    const input = {CFBundleName:'eDEX-UI & tools', LSUIElement:false, NSHighResolutionCapable:true,
+        CFBundleVersion:'2.2.8', CFBundleURLTypes:[{CFBundleURLSchemes:['edex']}],
+        ElectronAsarIntegrity:{'Resources/app.asar':{algorithm:'SHA256', hash:'example'}}};
+    await savePlistFile(file, input);
+    assert.deepEqual(await parsePlistFile(file), input);
+});
 test('Packaging: temporary directory cleanup treats bracketed paths literally', async t => {
     // electron-builder installs Squirrel as a peer, even for NSIS builds.
     const temp = require(require.resolve('temp', {paths:[require.resolve('electron-winstaller')]})).track();
