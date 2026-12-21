@@ -31,7 +31,7 @@
     "bundle": "node prebuild-minify.js",
     "prestart": "npm run bundle",
     "start": "electron . --nointro",
-    "test": "node --test",
+    "test": "node --test audit.test.cjs",
     "smoke": "npm run bundle && node test-support/run-smoke.cjs",
     "build": "npm run bundle && electron-builder --publish never",
     "build-linux": "npm run build -- --linux",

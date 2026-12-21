@@ -1353,6 +1353,83 @@ test('Network: explicit selection, failover and disconnect update the chart sour
 });
 
 const {processList} = require('./src/process-list');
+const {parseProcesses, darwinProcesses} = require('./src/darwin-processes');
+test('macOS processes: keep complete executable names, task counts, decimal commas and tied rankings', () => {
+    const sample = parseProcesses([
+        '    0   0.0  0.0 kernel_task',
+        '    1 120.5  0.2 /some path/Editor.app/Contents/MacOS/Editor Helper (GPU)',
+        '   10 120,5  0,4 /Applications/Editor',
+        '   11   8.1  0.7 (worker)',
+        '   12   1.0  0.3 /a/Editor',
+        '   13   0.5  0.2 /b/Editor',
+        '   14   0.1  0.2 /bin/ps', ''
+    ].join('\r\n'), true);
+    assert.equal(sample.all, 6);
+    assert.deepEqual(sample.list[0], {pid:1, cpu:120.5, mem:0.2, name:'Editor Helper (GPU)'});
+    assert.equal(sample.list[2].name, '(worker)');
+    for (const view of ['top','topGrouped']) {
+        const top = processList(sample, view);
+        assert.equal(top.all, 6);
+        assert.deepEqual(top.list.map(p => p.pid), [10,1,11,12,13]);
+    }
+});
+test('macOS processes: map BSD states and elapsed times to local dialog timestamps', () => {
+    const now = new Date(2026, 0, 8, 12, 30, 15, 123).getTime();
+    const rows = ['R+', 'Ss', 'T', 'W', 'X', 'Z', 'D', 'U', 'I'].map((state, i) =>
+        `${i+1} 0.0 0.1 _user ${['00:05','01:02:03','06-13:08:51'][i%3]} ${state} /bin/app name`);
+    const {list, all} = parseProcesses(rows.join('\n'), false, now);
+    assert.equal(all, rows.length);
+    assert.deepEqual(list[0], {pid:1, cpu:0, mem:0.1, name:'app name', user:'_user',
+        state:'running', started:'2026-01-08 12:30:10'});
+    assert.equal(list[1].started, '2026-01-08 11:28:12');
+    assert.equal(list[2].started, '2026-01-01 23:21:24');
+    assert.deepEqual(list.map(p => p.state),
+        ['running','sleeping','stopped','paging','dead','zombie','blocked','blocked','unknown']);
+});
+test('macOS processes: request only displayed fields without a shell or command arguments', async () => {
+    for (const view of ['top', 'topGrouped', undefined, 'grouped']) {
+        const top = view === 'top' || view === 'topGrouped';
+        const sample = await darwinProcesses({processes:assert.fail}, view, async (file, args, options) => {
+            assert.equal(file, '/bin/ps');
+            assert.equal(options.shell, undefined);
+            assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+            assert.deepEqual(args, ['-axo', top ? 'pid=,pcpu=,pmem=,comm=' :
+                'pid=,pcpu=,pmem=,user=,etime=,state=,comm=', '-r']);
+            return {stdout: `23 2.0 0.1 ${top ? '' : 'worker 02:11 S '}/usr/bin/app\n`};
+        });
+        assert.equal(sample.list[0].name, 'app');
+        assert.equal(sample.list[0].user, top ? undefined : 'worker');
+    }
+});
+test('macOS processes: discard the entire sample on read or parse failure', async () => {
+    const fallback = {all:1, list:[{pid:42, name:'fallback'}]};
+    let calls = 0;
+    const si = {processes: () => { calls++; return fallback; }};
+    const valid = '1 0.1 0.2 root 00:04 R /bin/test\n';
+    for (const stdout of ['', '0 0 0 kernel_task', valid+'invalid', valid+'2 0.0 0.0 root 04:99 R /bin/app',
+        valid+'2 0 0 root 00:05 R /', valid+'2 0 0 /app', null]) {
+        const sample = await darwinProcesses(si, 'grouped', async () => {
+            if (stdout === null) throw Error('timeout');
+            return {stdout};
+        });
+        assert.equal(sample, fallback);
+    }
+    assert.equal(calls, 7);
+    await assert.rejects(darwinProcesses({processes:async () => { throw Error('offline'); }},
+        'top', async () => ({stdout:''})), /offline/);
+});
+if (process.platform === 'darwin') {
+    test('macOS processes: native ps returns the current process without its arguments', async () => {
+        for (const view of ['top', 'grouped']) {
+            const sample = await darwinProcesses({processes:assert.fail}, view);
+            const current = sample.list.filter(p => p.pid === process.pid);
+            assert.equal(current.length, 1);
+            assert.equal(current[0].name, path.basename(process.execPath));
+            assert.equal(sample.all, new Set(sample.list.map(p => p.pid)).size);
+            if (view === 'grouped') assert.ok(Number.isFinite(Date.parse(current[0].started)));
+        }
+    });
+}
 test('Processes: group by explicit thread ID before ranking and project only visible columns', () => {
     const list = [9,8,7,6,5,4,3].map((cpu,i) => Object.freeze({
         pid:i+1, name:'editor', cpu, mem:i, command:'private', params:'private', user:`u${i}`

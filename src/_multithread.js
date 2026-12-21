@@ -18,7 +18,10 @@ parentPort.on("message", async ({ id, method, arg }) => {
     try {
         let data;
         if (method === "processes") {
-            data = processList(await si.processes(), arg);
+            const sample = process.platform === "darwin"
+                ? await require("./darwin-processes").darwinProcesses(si, arg)
+                : await si.processes();
+            data = processList(sample, arg);
         } else if (process.platform === "darwin" && method === "networkInterfaces") {
             data = await require("./darwin-interfaces").darwinInterfaces(si);
         } else {
