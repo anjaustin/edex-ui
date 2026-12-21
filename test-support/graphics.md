@@ -1,5 +1,8 @@
 # Graphics measurements on Apple M4
 
+The [follow-up measurements](sampling.md) cover process sampling, Metal
+command buffers, software WebGL and visible-window timing.
+
 The default configuration in `fe22836645721939fc7646813b4212702372986d`
 used WebGL 1 for the ENCOM globe and WebGL 2 for xterm. Both reported ANGLE
 Metal on Apple M4. Chromium reported hardware compositing, accelerated Canvas

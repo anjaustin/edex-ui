@@ -148,7 +148,7 @@ node test-support/run-smoke.cjs --immediate-exit
 
 `--invalid-profile` checks startup with unavailable shell and directory paths, then retries with corrected settings. `--cancel-reload` tests saving a pending edit and resuming terminal output after cancelling a reload. It also checks both “Keep editing” and “Discard” when closing the window. `--immediate-exit` tests a shell that exits during startup.
 
-See the [macOS graphics measurements](test-support/graphics.md) for the rendering paths, CPU comparisons and limits of the checks on Apple silicon.
+See the [macOS graphics measurements](test-support/graphics.md) and [process sampling and display checks](test-support/sampling.md) for the rendering paths, CPU comparisons and measurement limits on Apple silicon.
 
 #### Local settings
 
