@@ -1,6 +1,7 @@
 {
   "name": "edex-ui",
   "productName": "eDEX-UI",
+  "desktopName": "com.edex.ui.desktop",
   "version": "2.2.8",
   "description": "A science fiction desktop running everywhere. Awesome.",
   "keywords": [
@@ -12,23 +13,32 @@
     "terminal"
   ],
   "main": "src/_boot.js",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "semver@7": "7.8.6",
+    "minimatch@>=7": "11.0.20",
+    "tar": "8.1.12",
+    "brace-expansion@1": "1.1.22",
+    "temp": {
+      "rimraf": "2.2.8"
+    }
+  },
   "scripts": {
-    "start": "electron src --nointro",
-    "install-linux": "npm install && cd src && npm install && ./../node_modules/.bin/electron-rebuild -f -w node-pty && cd ..",
-    "preinstall-windows": "npm install --global --production windows-build-tools && npm install --global node-gyp && setx PYTHON \"%USERPROFILE%\\.windows-build-tools\\python27\\python.exe\"",
-    "install-windows": "npm install && cd src && npm install && ..\\node_modules\\.bin\\electron-rebuild -f -w node-pty && cd ..",
-    "prebuild-linux": "rsync -a --info=progress2 src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install",
-    "prebuild-darwin": "rsync -a src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install",
-    "prebuild-windows": "mkdir prebuild-src && xcopy src\\* prebuild-src\\ /E /C /Q /Y && node prebuild-minify.js && cd prebuild-src && npm install",
-    "build-linux": "./node_modules/.bin/electron-builder build -l --x64 --ia32 --arm64 --armv7l",
-    "build-darwin": "./node_modules/.bin/electron-builder build -m",
-    "build-windows": "node_modules\\.bin\\electron-builder build -w",
-    "postbuild-linux": "rm -R prebuild-src",
-    "postbuild-darwin": "rm -R prebuild-src",
-    "postbuild-windows": "rmdir /S /Q prebuild-src",
-    "test": "rsync -a --info=progress2 src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install && snyk test && cd .. && rm -R prebuild-src",
+    "postinstall": "node scripts/prepare-pty.js",
+    "bundle": "node prebuild-minify.js",
+    "prestart": "npm run bundle",
+    "start": "electron . --nointro",
+    "test": "node --test",
+    "smoke": "npm run bundle && node test-support/run-smoke.cjs",
+    "build": "npm run bundle && electron-builder --publish never",
+    "build-linux": "npm run build -- --linux",
+    "build-darwin": "npm run build -- --mac --arm64 --x64",
+    "build-windows": "npm run build -- --win",
     "init-file-icons": "git submodule update --init",
-    "update-file-icons": "git submodule foreach git pull origin master && node file-icons-generator.js"
+    "update-file-icons": "npm run init-file-icons && node file-icons-generator.js"
   },
   "repository": {
     "type": "git",
@@ -45,16 +55,28 @@
     "productName": "eDEX-UI",
     "publish": "github",
     "asar": true,
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "compression": "normal",
     "copyright": "Copyright © 2017-2021 Gabriel 'Squared' SAILLARD <gabriel@saillard.dev> (https://gaby.dev)",
-    "directories": {
-      "output": "dist",
-      "app": "prebuild-src"
-    },
+    "files": [
+      "src/**",
+      "!src/node_modules/**",
+      "!src/assets/kb_layouts/*.bak",
+      "!node_modules/node-pty/third_party{,/**}",
+      "LICENSE"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/prebuilds/**",
+      "node_modules/node-pty/build/Release/**"
+    ],
     "forceCodeSigning": false,
-    "npmRebuild": true,
+    "npmRebuild": false,
     "artifactName": "eDEX-UI-${os}-${arch}.${ext}",
     "linux": {
+      "syncDesktopName": true,
+      "files": ["package.json", "!node_modules/node-pty/prebuilds{,/**}"],
       "target": [
         "AppImage"
       ],
@@ -65,13 +87,9 @@
       "artifactName": "eDEX-UI-Linux-${arch}.AppImage"
     },
     "mac": {
+      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(darwin-${arch}){,/**}"],
       "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64"
-          ]
-        }
+        "dmg"
       ],
       "category": "public.app-category.utilities",
       "icon": "media/icon.icns"
@@ -80,12 +98,12 @@
       "artifactName": "eDEX-UI-macOS-${arch}.dmg"
     },
     "win": {
+      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(win32-${arch}){,/**}"],
       "target": [
         {
           "target": "nsis",
           "arch": [
-            "x64",
-            "ia32"
+            "x64"
           ]
         }
       ],
@@ -95,20 +113,36 @@
       "artifactName": "eDEX-UI-Windows-${arch}.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "deleteAppDataOnUninstall": true
+      "deleteAppDataOnUninstall": false
     }
   },
   "dependencies": {
-    "clean-css": "5.2.1",
-    "electron": "^12.1.0",
-    "electron-builder": "^22.14.5",
-    "electron-rebuild": "^2.3.5",
-    "mime-types": "^2.1.33",
-    "node-abi": "2.30.1",
-    "node-json-minify": "1.0.0",
-    "terser": "^5.9.0"
+    "maxmind": "5.1.1",
+    "mime-types": "3.0.2",
+    "node-pty": "1.1.0",
+    "semver": "7.8.6",
+    "shell-env": "4.0.3",
+    "shell-quote": "1.12.0",
+    "systeminformation": "6.1.1",
+    "which": "7.0.0"
   },
-  "optionalDependencies": {
-    "cson-parser": "4.0.9"
+  "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@primer/octicons": "9.6.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "augmented-ui": "1.1.2",
+    "color": "5.0.3",
+    "cson-parser": "4.0.9",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "howler": "2.2.4",
+    "jsdom": "31.3.0",
+    "pdfjs-dist": "6.5.438",
+    "pretty-bytes": "7.2.0",
+    "smoothie": "1.36.1"
   }
 }

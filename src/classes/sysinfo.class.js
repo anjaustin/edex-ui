@@ -4,7 +4,7 @@ class Sysinfo {
 
         // See #255
         let os;
-        switch (require("os").platform()) {
+        switch (window.edex.platform) {
             case "darwin":
                 os = "macOS";
                 break;
@@ -12,12 +12,12 @@ class Sysinfo {
                 os = "win";
                 break;
             default:
-                os = require("os").platform();
+                os = window.edex.platform;
         }
 
         // Create DOM
         this.parent = document.getElementById(parentId);
-        this.parent.innerHTML += `<div id="mod_sysinfo">
+        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_sysinfo">
             <div>
                 <h1>1970</h1>
                 <h2>JAN 1</h2>
@@ -34,7 +34,7 @@ class Sysinfo {
                 <h1>POWER</h1>
                 <h2>00%</h2>
             </div>
-        </div>`;
+        </div>`);
 
         this.updateDate();
         this.updateUptime();
@@ -92,14 +92,16 @@ class Sysinfo {
         }
         document.querySelector("#mod_sysinfo > div:first-child > h2").innerHTML = month+" "+time.getDate();
 
-        let timeToNewDay = ((23 - time.getHours()) * 3600000) + ((59 - time.getMinutes()) * 60000);
+        const midnight = new Date(time.getTime());
+        midnight.setHours(24, 0, 0, 0);
+        const timeToNewDay = midnight - time;
         setTimeout(() => {
             this.updateDate();
         }, timeToNewDay);
     }
     updateUptime() {
         let uptime = {
-            raw: Math.floor(require("os").uptime()),
+            raw: Math.floor(window.systemUptime + performance.now()/1000),
             days: 0,
             hours: 0,
             minutes: 0
@@ -117,9 +119,12 @@ class Sysinfo {
         document.querySelector("#mod_sysinfo > div:nth-child(2) > h2").innerHTML = uptime.days + '<span style="opacity:0.5;">d</span>' + uptime.hours + '<span style="opacity:0.5;">:</span>' + uptime.minutes;
     }
     updateBattery() {
-        window.si.battery().then(bat => {
+        if (this.updatingBattery) return;
+        this.updatingBattery = true;
+        window.si.battery().then(batteries => {
+            const bat = batteries[0];
             let indicator = document.querySelector("#mod_sysinfo > div:last-child > h2");
-            if (bat.hasBattery) {
+            if (bat) {
                 if (bat.isCharging) {
                     indicator.innerHTML = "CHARGE";
                 } else if (bat.acConnected) {
@@ -130,7 +135,7 @@ class Sysinfo {
             } else {
                 indicator.innerHTML = "ON";
             }
-        });
+        }).catch(console.warn).finally(() => { this.updatingBattery = false; });
     }
 }
 

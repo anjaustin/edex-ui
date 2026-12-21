@@ -1,375 +1,289 @@
-const signale = require("signale");
-const {app, BrowserWindow, dialog, shell} = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, screen, shell, session } = require("electron");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { Profile } = require("./profile");
+const { Files, atomicWrite } = require("./files");
+const { TerminalSession } = require("./terminal-session");
+const { Monitor } = require("./monitor");
+const { Network } = require("./network");
 
-process.on("uncaughtException", e => {
-    signale.fatal(e);
-    dialog.showErrorBox("eDEX-UI crashed", e.message || "Cannot retrieve error message.");
-    if (tty) {
-        tty.close();
-    }
-    if (extraTtys) {
-        Object.keys(extraTtys).forEach(key => {
-            if (extraTtys[key] !== null) {
-                extraTtys[key].close();
-            }
-        });
-    }
-    process.exit(1);
-});
+const ui = "edex://ui/ui.html";
+protocol.registerSchemesAsPrivileged([{ scheme: "edex", privileges: {
+    standard: true, secure: true, supportFetchAPI: true, stream: true
+} }]);
 
-signale.start(`Starting eDEX-UI v${app.getVersion()}`);
-signale.info(`With Node ${process.versions.node} and Electron ${process.versions.electron}`);
-signale.info(`Renderer is Chrome ${process.versions.chrome}`);
-
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-    signale.fatal("Error: Another instance of eDEX is already running. Cannot proceed.");
-    app.exit(1);
+function serve(files) {
+    protocol.handle("edex", async request => {
+        const url = new URL(request.url);
+        const missing = () => new Response("Unavailable", { status: 404 });
+        if (url.host !== "ui" || request.method !== "GET") return missing();
+        try {
+            const resource = decodeURIComponent(url.pathname.slice(1));
+            let file;
+            if (/^media\/[a-f0-9-]+$/.test(resource)) {
+                return await files.mediaResponse(resource.slice(6), request.headers.get("range"));
+            } else if (/^fonts\/[\w .-]+\.woff2$/.test(resource)) {
+                file = path.join(files.profile, resource);
+            } else if (resource === "ui.html" ||
+                /^(dist|assets\/(audio|vendor|css))\/[\w./-]+$/.test(resource) && !resource.split("/").includes("..")) {
+                file = path.join(__dirname, resource);
+            } else return missing();
+            const headers = {};
+            if (request.headers.has("range")) headers.Range = request.headers.get("range");
+            const response = await net.fetch(pathToFileURL(file).href, { headers });
+            const security = new Headers(response.headers);
+            security.set("X-Content-Type-Options", "nosniff");
+            if (resource.endsWith(".mjs")) security.set("Content-Type", "text/javascript");
+            return new Response(response.body, { status: response.status, headers: security });
+        } catch { return missing(); }
+    });
 }
 
-signale.time("Startup");
-
-const electron = require("electron");
-require('@electron/remote/main').initialize()
-const ipc = electron.ipcMain;
-const path = require("path");
-const url = require("url");
-const fs = require("fs");
-const which = require("which");
-const Terminal = require("./classes/terminal.class.js").Terminal;
-
-ipc.on("log", (e, type, content) => {
-    signale[type](content);
-});
-
-var win, tty, extraTtys;
-const settingsFile = path.join(electron.app.getPath("userData"), "settings.json");
-const shortcutsFile = path.join(electron.app.getPath("userData"), "shortcuts.json");
-const lastWindowStateFile = path.join(electron.app.getPath("userData"), "lastWindowState.json");
-const themesDir = path.join(electron.app.getPath("userData"), "themes");
-const innerThemesDir = path.join(__dirname, "assets/themes");
-const kblayoutsDir = path.join(electron.app.getPath("userData"), "keyboards");
-const innerKblayoutsDir = path.join(__dirname, "assets/kb_layouts");
-const fontsDir = path.join(electron.app.getPath("userData"), "fonts");
-const innerFontsDir = path.join(__dirname, "assets/fonts");
-
-// Unset proxy env variables to avoid connection problems on the internal websockets
-// See #222
-if (process.env.http_proxy) delete process.env.http_proxy;
-if (process.env.https_proxy) delete process.env.https_proxy;
-
-// Bypass GPU acceleration blocklist, trading a bit of stability for a great deal of performance, mostly on Linux
-app.commandLine.appendSwitch("ignore-gpu-blocklist");
-app.commandLine.appendSwitch("enable-gpu-rasterization");
-app.commandLine.appendSwitch("enable-video-decode");
-
-// Fix userData folder not setup on Windows
-try {
-    fs.mkdirSync(electron.app.getPath("userData"));
-    signale.info(`Created config dir at ${electron.app.getPath("userData")}`);
-} catch(e) {
-    signale.info(`Base config dir is ${electron.app.getPath("userData")}`);
-}
-// Create default settings file
-if (!fs.existsSync(settingsFile)) {
-    fs.writeFileSync(settingsFile, JSON.stringify({
-        shell: (process.platform === "win32") ? "powershell.exe" : "bash",
-        shellArgs: '',
-        cwd: electron.app.getPath("userData"),
-        keyboard: "en-US",
-        theme: "tron",
-        termFontSize: 15,
-        audio: true,
-        audioVolume: 1.0,
-        disableFeedbackAudio: false,
-        clockHours: 24,
-        pingAddr: "1.1.1.1",
-        port: 3000,
-        nointro: false,
-        nocursor: false,
-        forceFullscreen: true,
-        allowWindowed: false,
-        excludeThreadsFromToplist: true,
-        hideDotfiles: false,
-        fsListView: false,
-        experimentalGlobeFeatures: false,
-        experimentalFeatures: false
-    }, "", 4));
-    signale.info(`Default settings written to ${settingsFile}`);
-}
-// Create default shortcuts file
-if (!fs.existsSync(shortcutsFile)) {
-    fs.writeFileSync(shortcutsFile, JSON.stringify([
-        { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+V", action: "PASTE", enabled: true },
-        { type: "app", trigger: "Ctrl+Tab", action: "NEXT_TAB", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+Tab", action: "PREVIOUS_TAB", enabled: true },
-        { type: "app", trigger: "Ctrl+X", action: "TAB_X", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+S", action: "SETTINGS", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+K", action: "SHORTCUTS", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+F", action: "FUZZY_SEARCH", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+L", action: "FS_LIST_VIEW", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+H", action: "FS_DOTFILES", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+P", action: "KB_PASSMODE", enabled: true },
-        { type: "app", trigger: "Ctrl+Shift+I", action: "DEV_DEBUG", enabled: false },
-        { type: "app", trigger: "Ctrl+Shift+F5", action: "DEV_RELOAD", enabled: true },
-        { type: "shell", trigger: "Ctrl+Shift+Alt+Space", action: "neofetch", linebreak: true, enabled: false }
-    ], "", 4));
-    signale.info(`Default keymap written to ${shortcutsFile}`);
-}
-//Create default window state file
-if(!fs.existsSync(lastWindowStateFile)) {
-    fs.writeFileSync(lastWindowStateFile, JSON.stringify({
-        useFullscreen: true
-    }, "", 4));
-    signale.info(`Default last window state written to ${lastWindowStateFile}`);
-}
-
-// Copy default themes & keyboard layouts & fonts
-signale.pending("Mirroring internal assets...");
-try {
-    fs.mkdirSync(themesDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerThemesDir).forEach(e => {
-    fs.writeFileSync(path.join(themesDir, e), fs.readFileSync(path.join(innerThemesDir, e), {encoding:"utf-8"}));
-});
-try {
-    fs.mkdirSync(kblayoutsDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerKblayoutsDir).forEach(e => {
-    fs.writeFileSync(path.join(kblayoutsDir, e), fs.readFileSync(path.join(innerKblayoutsDir, e), {encoding:"utf-8"}));
-});
-try {
-    fs.mkdirSync(fontsDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerFontsDir).forEach(e => {
-    fs.writeFileSync(path.join(fontsDir, e), fs.readFileSync(path.join(innerFontsDir, e)));
-});
-
-// Version history logging
-const versionHistoryPath = path.join(electron.app.getPath("userData"), "versions_log.json");
-var versionHistory = fs.existsSync(versionHistoryPath) ? require(versionHistoryPath) : {};
-var version = app.getVersion();
-if (typeof versionHistory[version] === "undefined") {
-	versionHistory[version] = {
-		firstSeen: Date.now(),
-		lastSeen: Date.now()
-	};
-} else {
-	versionHistory[version].lastSeen = Date.now();
-}
-fs.writeFileSync(versionHistoryPath, JSON.stringify(versionHistory, 0, 2), {encoding:"utf-8"});
-
-function createWindow(settings) {
-    signale.info("Creating window...");
-
-    let display;
-    if (!isNaN(settings.monitor)) {
-        display = electron.screen.getAllDisplays()[settings.monitor] || electron.screen.getPrimaryDisplay();
-    } else {
-        display = electron.screen.getPrimaryDisplay();
-    }
-    let {x, y, width, height} = display.bounds;
-    width++; height++;
-    win = new BrowserWindow({
-        title: "eDEX-UI",
-        x,
-        y,
-        width,
-        height,
-        show: false,
-        resizable: true,
-        movable: settings.allowWindowed || false,
-        fullscreen: settings.forceFullscreen || false,
+async function start({ show = true, env, webgl = true } = {}) {
+    await app.whenReady();
+    const userData = app.getPath("userData");
+    await fs.mkdir(userData, {recursive: true});
+    const profile = await new Profile(await fs.realpath(userData)).load();
+    const settings = profile.settings;
+    const executable = await require("which")(settings.shell);
+    if (!(await fs.stat(settings.cwd)).isDirectory()) throw Error(`Invalid working directory: ${settings.cwd}`);
+    const initialCwd = await fs.realpath(settings.cwd);
+    const loginEnv = env || await require("shell-env").shellEnv(executable).catch(() => process.env);
+    const options = {
+        shell: executable,
+        args: settings.shellArgs.length ? settings.shellArgs : process.platform === "win32" ? [] : ["--login"],
+        env: { ...loginEnv, TERM: "xterm-256color", COLORTERM: "truecolor",
+            TERM_PROGRAM: "eDEX-UI", TERM_PROGRAM_VERSION: app.getVersion(), ...settings.env }
+    };
+    // Under Rosetta, the first batch of macOS samples can take over a minute.
+    const monitor = app.runningUnderARM64Translation ?
+        new Monitor(undefined, 60000, process.platform === "darwin" ? 120000 : 0) : new Monitor();
+    const network = new Network(profile);
+    const sessions = new Map();
+    const display = screen.getAllDisplays()[settings.monitor] || screen.getPrimaryDisplay();
+    const win = new BrowserWindow({
+        title: "eDEX-UI", ...display.bounds, show: false, backgroundColor: "#000000",
+        resizable: settings.allowWindowed, movable: settings.allowWindowed, frame: settings.allowWindowed,
+        fullscreen: show && settings.forceFullscreen && (!settings.allowWindowed || profile.fullscreen),
         autoHideMenuBar: true,
-        frame: settings.allowWindowed || false,
-        backgroundColor: '#000000',
         webPreferences: {
-            devTools: true,
-	    enableRemoteModule: true,
-            contextIsolation: false,
-            backgroundThrottling: false,
-            webSecurity: true,
-            nodeIntegration: true,
-            nodeIntegrationInSubFrames: false,
-            allowRunningInsecureContent: false,
-            experimentalFeatures: settings.experimentalFeatures || false
+            preload: path.join(__dirname, "preload.js"), sandbox: true, contextIsolation: true,
+            nodeIntegration: false, webSecurity: true, webviewTag: false, backgroundThrottling: true, webgl
         }
     });
-
-    win.loadURL(url.format({
-        pathname: path.join(__dirname, 'ui.html'),
-        protocol: 'file:',
-        slashes: true
-    }));
-
-    signale.complete("Frontend window created!");
-    win.show();
-    if (!settings.allowWindowed) {
-        win.setResizable(false);
-    } else if (!require(lastWindowStateFile)["useFullscreen"]) {
-        win.setFullScreen(false);
+    if (settings.allowWindowed && settings.keepGeometry) win.setAspectRatio(16/9);
+    const contents = win.webContents;
+    const send = (channel, ...args) => {
+        if (!contents.isDestroyed() && contents.getURL() === ui) contents.send(channel, ...args);
+    };
+    // Electron's default reload bypasses the terminal snapshot. Leave Ctrl+R,
+    // Ctrl+C, etc. with the shell, and retain native Mac editing commands.
+    Menu.setApplicationMenu(process.platform === "darwin" ? Menu.buildFromTemplate([
+        {role: "appMenu"}, {role: "editMenu"},
+        {label: "View", submenu: [
+            {id: "edex-reload", label: "Reload UI", accelerator: "Cmd+R", click: () => send("reload-ui")}
+        ]},
+        {role: "windowMenu"}
+    ]) : null);
+    const files = new Files(profile.dir, dir => send("directory-changed", dir));
+    serve(files);
+    contents.setWindowOpenHandler(() => ({action: "deny"}));
+    contents.on("will-navigate", event => event.preventDefault());
+    let pendingReload, restore, restarting = false;
+    contents.on("will-prevent-unload", event => {
+        const answer = dialog.showMessageBoxSync(win, {
+            type: "warning", message: "Discard unsaved file edits?", buttons: ["Keep editing", "Discard"],
+            defaultId: 0, cancelId: 0
+        });
+        if (answer === 1) return event.preventDefault();
+        restarting = false;
+        pendingReload?.resolve(false);
+        pendingReload = undefined;
+    });
+    const allow = (web, permission) => permission === "fullscreen" && web === contents && web.getURL() === ui;
+    session.defaultSession.setPermissionRequestHandler((web, permission, callback) => callback(allow(web, permission)));
+    session.defaultSession.setPermissionCheckHandler(allow);
+    const detach = () => {
+        for (const terminal of sessions.values()) terminal.detach();
+        files.reset();
+    };
+    contents.on("did-start-navigation", event => {
+        if (!event.isMainFrame || event.isSameDocument) return;
+        // Only commit the snapshot and theme after beforeunload has allowed
+        // navigation. A cancelled reload keeps the old editor handles alive.
+        if (pendingReload) {
+            restore = pendingReload.state;
+            pendingReload.resolve(true);
+            pendingReload = undefined;
+        }
+        detach();
+    });
+    contents.on("render-process-gone", detach);
+    const trusted = event => !contents.isDestroyed() && event.sender === contents &&
+        event.senderFrame === contents.mainFrame && event.senderFrame.url === ui;
+    const handle = (name, action) => ipcMain.handle(name, (event, ...args) => {
+        if (!trusted(event)) throw Error("Unexpected frame");
+        return action(...args);
+    });
+    const sessionFor = id => Array.from(sessions.values()).find(s => s.id === id);
+    let closing = false;
+    function spawn(slot, parent) {
+        if (!Number.isInteger(slot) || slot < 0 || slot > 4 || closing) throw Error("Invalid terminal slot");
+        if (sessions.has(slot)) return sessions.get(slot).describe();
+        const cwd = sessionFor(parent)?.cwd || initialCwd;
+        const terminal = new TerminalSession(slot, {...options, cwd}, ended => {
+            sessions.delete(ended.slot);
+            if (!closing && !sessions.size) win.close();
+        });
+        sessions.set(slot, terminal);
+        return terminal.describe();
     }
-
-    signale.watch("Waiting for frontend connection...");
+    const shutdown = () => {
+        if (closing) return;
+        closing = true;
+        detach();
+        monitor.stop();
+        for (const terminal of sessions.values()) terminal.dispose();
+        if (restarting) app.relaunch();
+    };
+    win.once("closed", shutdown);
+    handle("spawn", spawn);
+    handle("attach", id => {
+        const terminal = sessionFor(id);
+        if (!terminal) return false;
+        terminal.attach((type, data, receipt) => send("output", id, type, data, receipt));
+        return true;
+    });
+    ipcMain.on("parsed", (event, id, receipt) => {
+        if (trusted(event)) sessionFor(id)?.acknowledge(receipt);
+    });
+    ipcMain.on("input", (event, id, data, binary) => {
+        if (trusted(event)) sessionFor(id)?.write(data, binary === true);
+    });
+    ipcMain.on("resize", (event, id, cols, rows) => {
+        if (trusted(event)) sessionFor(id)?.resize(cols, rows);
+    });
+    handle("copy", text => { if (win.isFocused() && typeof text === "string") clipboard.writeText(text); });
+    handle("paste", () => win.isFocused() ? clipboard.readText() : "");
+    handle("sample", async (method, arg) => {
+        let data;
+        try {
+            data = await monitor.query(method, arg);
+        } catch (error) {
+            if (closing || contents.isDestroyed()) return;
+            throw error;
+        }
+        if (method === "blockDevices") files.mounts = new Set(data.map(d => d.mount).filter(Boolean));
+        return data;
+    });
+    handle("network", (kind, addr) => network.check(kind, addr));
+    handle("lookup", ips => network.lookup(ips));
+    handle("list", async (dir, id) => ({
+        entries: await files.list(dir, Array.from(sessions.values()), id), parent: path.dirname(dir)
+    }));
+    handle("open", file => files.open(file));
+    handle("save", (id, text) => files.save(id, text));
+    handle("release", id => files.close(id));
+    handle("external", async file => {
+        if (!files.entries.has(file) && file !== profile.config && file !== profile.shortcutsFile) throw Error("Invalid selection");
+        if (file !== profile.config && file !== profile.shortcutsFile) {
+            const choice = await dialog.showMessageBox(win, {
+                type: "question", buttons: ["Cancel", "Open externally"], defaultId: 0, cancelId: 0,
+                message: "Open with the system default application?", detail: file
+            });
+            if (choice.response !== 1) return;
+        }
+        const error = await shell.openPath(file);
+        if (error) throw Error(error);
+        win.minimize();
+    });
+    let override = {};
+    handle("appearance", (key, value) => {
+        if (key !== "keyboard" || typeof value !== "string" || !Object.hasOwn(profile.layouts, value)) {
+            throw Error("Unknown keyboard");
+        }
+        override.keyboard = value;
+    });
+    handle("settings", async data => {
+        const value = await profile.save(data);
+        override = {};
+        return value;
+    });
+    handle("action", async (action, state) => {
+        switch (action) {
+            case "fullscreen":
+                if (!settings.allowWindowed) return;
+                profile.fullscreen = !win.isFullScreen();
+                win.setFullScreen(profile.fullscreen);
+                await atomicWrite(profile.state, JSON.stringify({useFullscreen: profile.fullscreen}), await fs.lstat(profile.state));
+                return;
+            case "debug": contents.toggleDevTools(); return;
+            case "restart": restarting = true; win.close(); return;
+            case "release": await shell.openExternal("https://github.com/GitSquared/edex-ui/releases/latest"); return;
+            case "pauseOutput":
+                for (const terminal of sessions.values()) terminal.detach();
+                return;
+            case "reload": {
+                if (pendingReload) throw Error("Reload already in progress");
+                if (state.theme !== undefined && (typeof state.theme !== "string" || !Object.hasOwn(profile.themes,state.theme))) {
+                    throw Error("Unknown theme");
+                }
+                const {promise, resolve} = Promise.withResolvers();
+                pendingReload = {state, resolve};
+                try { contents.reload(); }
+                catch (error) { pendingReload = undefined; throw error; }
+                return promise;
+            }
+            case "quit": win.close(); return;
+            default: throw Error("Unknown action");
+        }
+    });
+    let first = true;
+    handle("init", async () => {
+        if (!first) await profile.load();
+        if (restore?.theme) override.theme = restore.theme;
+        for (const [key, name] of Object.entries(override)) {
+            if (!Object.hasOwn(key === "theme" ? profile.themes : profile.layouts, name)) delete override[key];
+        }
+        const data = {
+            version: app.getVersion(), electron: process.versions.electron, uptime: os.uptime(),
+            geoAvailable: Boolean(await network.database),
+            archLinux: process.platform === "linux" && require("node:fs").existsSync("/etc/arch-release"),
+            username: os.userInfo().username, platform: process.platform, settings: {...profile.settings, ...override},
+            layouts: profile.layouts, themes: profile.themes, shortcuts: profile.shortcuts,
+            config: profile.config, shortcutsFile: profile.shortcutsFile, warnings: profile.warnings.splice(0),
+            displayFrequency: win.isDestroyed() ? 0 : screen.getDisplayMatching(win.getBounds()).displayFrequency,
+            monitors: screen.getAllDisplays().length, sessions: Array.from(sessions.values(), s => s.describe()),
+            nointro: !first || process.argv.includes("--nointro"), nocursor: process.argv.includes("--nocursor"),
+            restore, shell: executable
+        };
+        restore = undefined;
+        first = false;
+        return data;
+    });
+    spawn(0);
+    try {
+        await win.loadURL(ui);
+    } catch (error) {
+        // A one-shot shell may finish and close the window before Chromium
+        // commits the page. A load failure in a live window still matters.
+        if (sessions.size && !closing) throw error;
+    }
+    if (show && sessions.size && !win.isDestroyed()) win.show();
+    return win;
 }
 
-app.on('ready', async () => {
-    signale.pending(`Loading settings file...`);
-    let settings = require(settingsFile);
-    signale.pending(`Resolving shell path...`);
-    settings.shell = await which(settings.shell).catch(e => { throw(e) });
-    signale.info(`Shell found at ${settings.shell}`);
-    signale.success(`Settings loaded!`);
-
-    if (!require("fs").existsSync(settings.cwd)) throw new Error("Configured cwd path does not exist.");
-
-    // See #366
-    let cleanEnv = await require("shell-env")(settings.shell).catch(e => { throw e; });
-
-    Object.assign(cleanEnv, {
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
-        TERM_PROGRAM: "eDEX-UI",
-        TERM_PROGRAM_VERSION: app.getVersion()
-    }, settings.env);
-
-    signale.pending(`Creating new terminal process on port ${settings.port || '3000'}`);
-    tty = new Terminal({
-        role: "server",
-        shell: settings.shell,
-        params: settings.shellArgs || '',
-        cwd: settings.cwd,
-        env: cleanEnv,
-        port: settings.port || 3000
-    });
-    signale.success(`Terminal back-end initialized!`);
-    tty.onclosed = (code, signal) => {
-        tty.ondisconnected = () => {};
-        signale.complete("Terminal exited", code, signal);
-        app.quit();
-    };
-    tty.onopened = () => {
-        signale.success("Connected to frontend!");
-        signale.timeEnd("Startup");
-    };
-    tty.onresized = (cols, rows) => {
-        signale.info("Resized TTY to ", cols, rows);
-    };
-    tty.ondisconnected = () => {
-        signale.error("Lost connection to frontend");
-        signale.watch("Waiting for frontend connection...");
-    };
-
-    // Support for multithreaded systeminformation calls
-    signale.pending("Starting multithreaded calls controller...");
-    require("./_multithread.js");
-
-    createWindow(settings);
-
-    // Support for more terminals, used for creating tabs (currently limited to 4 extra terms)
-    extraTtys = {};
-    let basePort = settings.port || 3000;
-    basePort = Number(basePort) + 2;
-
-    for (let i = 0; i < 4; i++) {
-        extraTtys[basePort+i] = null;
-    }
-
-    ipc.on("ttyspawn", (e, arg) => {
-        let port = null;
-        Object.keys(extraTtys).forEach(key => {
-            if (extraTtys[key] === null && port === null) {
-                extraTtys[key] = {};
-                port = key;
-            }
+if (require.main === module) {
+    if (!app.requestSingleInstanceLock()) app.quit();
+    else {
+        app.on("window-all-closed", () => app.quit());
+        start().catch(error => {
+            console.error(error);
+            dialog.showErrorBox("eDEX-UI could not start", `${error.message}\nSettings: ${app.getPath("userData")}`);
+            app.quit();
         });
-
-        if (port === null) {
-            signale.error("TTY spawn denied (Reason: exceeded max TTYs number)");
-            e.sender.send("ttyspawn-reply", "ERROR: max number of ttys reached");
-        } else {
-            signale.pending(`Creating new TTY process on port ${port}`);
-            let term = new Terminal({
-                role: "server",
-                shell: settings.shell,
-                params: settings.shellArgs || '',
-                cwd: tty.tty._cwd || settings.cwd,
-                env: cleanEnv,
-                port: port
-            });
-            signale.success(`New terminal back-end initialized at ${port}`);
-            term.onclosed = (code, signal) => {
-                term.ondisconnected = () => {};
-                term.wss.close();
-                signale.complete(`TTY exited at ${port}`, code, signal);
-                extraTtys[term.port] = null;
-                term = null;
-            };
-            term.onopened = pid => {
-                signale.success(`TTY ${port} connected to frontend (process PID ${pid})`);
-            };
-            term.onresized = () => {};
-            term.ondisconnected = () => {
-                term.onclosed = () => {};
-                term.close();
-                term.wss.close();
-                extraTtys[term.port] = null;
-                term = null;
-            };
-
-            extraTtys[port] = term;
-            e.sender.send("ttyspawn-reply", "SUCCESS: "+port);
-        }
-    });
-
-    // Backend support for theme and keyboard hotswitch
-    let themeOverride = null;
-    let kbOverride = null;
-    ipc.on("getThemeOverride", (e, arg) => {
-        e.sender.send("getThemeOverride", themeOverride);
-    });
-    ipc.on("getKbOverride", (e, arg) => {
-        e.sender.send("getKbOverride", kbOverride);
-    });
-    ipc.on("setThemeOverride", (e, arg) => {
-        themeOverride = arg;
-    });
-    ipc.on("setKbOverride", (e, arg) => {
-        kbOverride = arg;
-    });
-});
-
-app.on('web-contents-created', (e, contents) => {
-    // Prevent creating more than one window
-    contents.on('new-window', (e, url) => {
-        e.preventDefault();
-        shell.openExternal(url);
-    });
-
-    // Prevent loading something else than the UI
-    contents.on('will-navigate', (e, url) => {
-        if (url !== contents.getURL()) e.preventDefault();
-    });
-});
-
-app.on('window-all-closed', () => {
-    signale.info("All windows closed");
-    app.quit();
-});
-
-app.on('before-quit', () => {
-    tty.close();
-    Object.keys(extraTtys).forEach(key => {
-        if (extraTtys[key] !== null) {
-            extraTtys[key].close();
-        }
-    });
-    signale.complete("Shutting down...");
-});
+    }
+}
+module.exports = { start };

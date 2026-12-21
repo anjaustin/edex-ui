@@ -39,7 +39,7 @@ class RAMwatcher {
         if (this.currentlyUpdating) return;
         this.currentlyUpdating = true;
         window.si.mem().then(data => {
-            if (data.free+data.used !== data.total) throw("RAM Watcher Error: Bad memory values");
+            if (!data || !(data.total > 0)) return;
 
             // Convert the data for the 440-points grid
             let active = Math.round((440*data.active)/data.total);
@@ -63,19 +63,18 @@ class RAMwatcher {
             });
 
             // Update info text
-            let totalGiB = Math.round((data.total/1073742000)*10)/10; // 1073742000 bytes = 1 Gibibyte (GiB), the *10 is to round to .1 decimal
-            let usedGiB = Math.round((data.active/1073742000)*10)/10;
+            let totalGiB = Math.round((data.total/2**30)*10)/10;
+            let usedGiB = Math.round((data.active/2**30)*10)/10;
             document.getElementById("mod_ramwatcher_info").innerText = `USING ${usedGiB} OUT OF ${totalGiB} GiB`;
 
             // Update swap indicator
             let usedSwap = Math.round((100*data.swapused)/data.swaptotal);
             document.getElementById("mod_ramwatcher_swapbar").value = usedSwap || 0;
 
-            let usedSwapGiB = Math.round((data.swapused/1073742000)*10)/10;
+            let usedSwapGiB = Math.round((data.swapused/2**30)*10)/10;
             document.getElementById("mod_ramwatcher_swaptext").innerText = `${usedSwapGiB} GiB`;
 
-            this.currentlyUpdating = false;
-        });
+        }).catch(console.warn).finally(() => { this.currentlyUpdating = false; });
     }
     shuffleArray(array) {
         for (let i = array.length - 1; i > 0; i--) {

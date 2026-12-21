@@ -1,0 +1,488 @@
+// Run the bundled UI and the native PTY in a disposable Electron profile.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {app,Menu,dialog,BrowserWindow} = require("electron");
+const root = process.env.EDEX_SMOKE_ROOT;
+assert.ok(root && path.basename(root).startsWith("edex-smoke-"), "Use npm run smoke");
+const cwd = path.join(root, "work");
+app.setPath("userData", root);
+app.setPath("sessionData", root);
+app.commandLine.appendSwitch("mute-audio");
+const archive = process.env.EDEX_TEST_ARCHIVE && path.resolve(process.env.EDEX_TEST_ARCHIVE);
+if (archive) console.log("Testing packaged application:", archive);
+const {start} = require(archive ? path.join(archive, "src/_boot.js") : "../src/_boot");
+const windows = process.platform === "win32";
+const shell = windows ? "powershell.exe" : "/bin/bash";
+const shellArgs = windows ? ["-NoLogo", "-NoProfile"] : ["--noprofile", "--norc", "-i"];
+const immediateExit = process.argv.includes("--immediate-exit");
+if (immediateExit) {
+    shellArgs.splice(0, shellArgs.length, ...(windows ?
+        ["-NoProfile", "-Command", "'done' | Set-Content completed; exit 0"] :
+        ["--noprofile", "--norc", "-c", "printf done > completed; exit 0"]));
+}
+fs.mkdirSync(cwd);
+const write = (name, data) => fs.writeFileSync(path.join(cwd, name), data);
+write("A.txt", "original A");
+write("B.txt", "\r\n&amp; original B\r\n");
+// A minimal one-page document exercises the real pdf.js module, worker,
+// resource protocol and canvas renderer without depending on any user files.
+function documentFixture() {
+    let body = "%PDF-1.4\n";
+    const offsets = [];
+    for (const data of [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 96] /Resources <<>> /Contents 4 0 R >>",
+        "<< /Length 16 >>\nstream\n0 0 20 20 re f\n\nendstream"
+    ]) {
+        offsets.push(body.length);
+        body += `${offsets.length} 0 obj\n${data}\nendobj\n`;
+    }
+    const xref = body.length;
+    body += "xref\n0 5\n0000000000 65535 f \n";
+    for (const offset of offsets) body += `${String(offset).padStart(10, "0")} 00000 n \n`;
+    return `${body}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+fs.writeFileSync(path.join(root, "settings.json"), JSON.stringify({
+    cwd, shell, shellArgs, nointro: !process.argv.includes("--intro"), audioVolume: 0,
+    env: {EDEX_SMOKE: "ready"}, onlineServices: false, forceFullscreen: false, allowWindowed: true
+}));
+
+const errors = [];
+const started = performance.now();
+const deadline = Number(process.env.EDEX_SMOKE_DEADLINE || 90000);
+const timing = phase => {
+    if (process.env.EDEX_SMOKE_TIMINGS) console.log(`${phase}: ${Math.round(performance.now() - started)} ms`);
+};
+const outbound = [];
+app.on("web-contents-created", (_, contents) => {
+    timing("Web contents created");
+    for (const event of ["dom-ready", "did-start-navigation", "will-prevent-unload", "did-finish-load", "render-process-gone", "unresponsive"]) {
+        contents.on(event, () => timing(event));
+    }
+    contents.on("console-message", ({level, message, lineNumber, sourceId}) => {
+        if (["warning","error"].includes(level)) console.log(`renderer ${level}: ${message} (${sourceId}:${lineNumber})`);
+        if (level === "error") errors.push(message);
+    });
+    contents.on("preload-error", (_event, _file, error) => errors.push(error.message));
+    contents.session.webRequest.onBeforeRequest((details, callback) => {
+        const cancel = /^(https?|wss?):/.test(details.url);
+        if (cancel) outbound.push(new URL(details.url).origin);
+        callback({cancel});
+    });
+});
+let win;
+async function run() {
+    const env = {HOME: root, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8",
+        HISTFILE: path.join(root, "history"), PS1: "edex$ "};
+    if (process.argv.includes("--invalid-profile")) {
+        const config = path.join(root, "settings.json");
+        const original = fs.readFileSync(config, "utf8");
+        const missing = path.join(root,"absent");
+        for (const change of [{shell:missing}, {cwd:missing}, {cwd:config}]) {
+            const value = JSON.stringify({...JSON.parse(original), ...change});
+            fs.writeFileSync(config,value);
+            await assert.rejects(start({show:false,env}), error => error.message.includes(change.shell || change.cwd));
+            assert.equal(fs.readFileSync(config,"utf8"),value);
+            assert.equal(BrowserWindow.getAllWindows().length,0);
+        }
+        fs.writeFileSync(config,original);
+        console.log("Unavailable shell, missing directory and regular file in place of a directory preserved the profile; retrying with corrected paths");
+    }
+    const before = performance.now();
+    const closed = immediateExit && new Promise(resolve => app.once("window-all-closed", resolve));
+    win = await start({show: false, env: windows ? {...process.env, USERPROFILE: root} : env,
+        webgl: !process.argv.includes("--disable-webgl")});
+    if (immediateExit) {
+        await closed;
+        assert.equal(fs.readFileSync(path.join(cwd, "completed"), "utf8").trim(), "done");
+        assert.deepEqual(errors, []);
+        console.log("Shell exited during startup; window closed without an error.");
+        return;
+    }
+    const wc = win.webContents;
+    const js = code => wc.executeJavaScript(code);
+    const wait = async condition => {
+        await js(`new Promise((resolve,reject) => {
+            const start = performance.now();
+            const check = () => {
+                if (${condition}) resolve(true);
+                else if (performance.now() - start > ${process.env.EDEX_SMOKE_DEADLINE ? deadline / 2 : 20000}) reject(Error("UI condition timed out"));
+                else setTimeout(check, 50);
+            };
+            check();
+        })`).catch(async error => {
+            console.error("Condition:", condition, await js(`document.getElementById("boot_screen")?.innerText.slice(-160)
+                || Array.from(document.querySelectorAll(".error,.warning"), el => el.innerText)`).catch(() => "Frame closed"));
+            throw error;
+        });
+    };
+    timing("Start complete");
+    await wait("window.term?.[0]?.cwd && window.fsDisp?.cwd.length === 2");
+    console.log(`Electron ${process.versions.electron} ${process.platform}/${process.arch}${app.runningUnderARM64Translation ? " translated" : ""}: ready in ${Math.round(performance.now() - before)} ms`);
+    assert.deepEqual(await js(`[typeof require,typeof process,typeof window.edex,window.isSecureContext]`),
+        ["undefined","undefined","object",true]);
+    assert.equal(wc.getLastWebPreferences().sandbox, true);
+    assert.equal(wc.getLastWebPreferences().contextIsolation, true);
+    assert.equal(await js("Object.keys(profile.layouts).length"), 19);
+    assert.equal(await js("Object.keys(profile.themes).length"), 21);
+    assert.equal(await js("document.querySelectorAll('#keyboard .keyboard_key').length"), 65);
+    assert.equal(await js("document.querySelectorAll('link[rel=stylesheet]:not([disabled])').length === [...document.querySelectorAll('link[rel=stylesheet]')].filter(l => l.sheet).length"), true);
+    assert.equal(await js("[...document.fonts].filter(f => f.status !== 'loaded').length"), 0);
+    await js("Promise.all([focusShellTab(1),focusShellTab(2)])");
+    const ids = await js("Object.values(term).map(t => t.id)");
+    assert.equal(new Set(ids).size, 3);
+    assert.equal(await js("currentTerm"), 2);
+    const fits = await js(`(() => {
+        const pre = document.querySelector("#terminal2");
+        const screen = pre.querySelector(".xterm-screen");
+        return [screen.clientWidth, screen.clientHeight, pre.clientWidth, pre.clientHeight];
+    })()`);
+    assert.ok(fits[0] && fits[1] && fits[0] <= fits[2] && fits[1] <= fits[3], `Terminal does not fit: ${fits}`);
+    const screen = i => `Array.from({length:term[${i}].term.buffer.active.length},(_,n) =>
+        term[${i}].term.buffer.active.getLine(n).translateToString(true)).join("\\n")`;
+    const marker = windows ? `Write-Output ('IPC-' + $env:EDEX_SMOKE)` : `printf 'IPC-%s\\n' "$EDEX_SMOKE"`;
+    if (!windows) {
+        const burst = `head -c 2097152 /dev/zero | tr '\\000' x; printf '\\nFLOW-%s\\n' "$EDEX_SMOKE"`;
+        await js(`term[0].writelr(${JSON.stringify(burst)})`);
+        await wait(`${screen(0)}.includes("FLOW-ready")`);
+        assert.equal(await js(`${screen(2)}.includes("FLOW-ready")`), false);
+        console.log("Background shell produced 2 MiB and its final marker reached xterm");
+    }
+    await js(`term[2].writelr(${JSON.stringify(marker)})`);
+    await wait(`${screen(2)}.includes("IPC-ready")`);
+    if (!windows) {
+        await js(`term[2].writelr("printf 'ROW-%04d\\\\n' {1..128}")`);
+        await wait(`${screen(2)}.includes("ROW-0128")`);
+    }
+    assert.equal(await js(`${screen(1)}.includes("IPC-ready")`), false);
+    await js("term[1].writelr('exit')");
+    await wait("!term[1]");
+    assert.equal(await js("currentTerm"), 2);
+    console.log("Native PTY input, output isolation and background exit passed");
+    await js(`(async () => {
+        for (const row of fsDisp.cwd) await fsDisp.openFile(row);
+        const editors = document.querySelectorAll(".modal_popup textarea");
+        editors[1].value += "edited\\n";
+        editors[1].dispatchEvent(new Event("input"));
+    })()`);
+    const menu = Menu.getApplicationMenu();
+    if (process.platform === "darwin") menu.getMenuItemById("edex-reload").click();
+    else {
+        assert.equal(menu,null);
+        await js("void reloadUI()");
+    }
+    await wait(`document.querySelector(".warning")?.textContent.includes("before reloading")`);
+    assert.equal(await js("fsDisp.dirty.size"),1);
+    await js(`document.querySelectorAll(".modal_popup textarea")[1].parentElement.querySelector("button").click()`);
+    await wait(`Array.from(document.querySelectorAll('[role="status"]')).some(el => el.textContent === "File saved.")`);
+    assert.equal(fs.readFileSync(path.join(cwd, "A.txt"), "utf8"), "original A");
+    assert.equal(fs.readFileSync(path.join(cwd, "B.txt"), "utf8"), "\r\n&amp; original B\r\nedited\r\n");
+    if (process.argv.includes("--cancel-reload")) {
+        // Model an edit arriving after the terminal snapshot but before
+        // navigation commits. Exercise Electron's native "Keep editing" path.
+        const prompt = dialog.showMessageBoxSync;
+        const reload = wc.reload;
+        let options;
+        dialog.showMessageBoxSync = (_win, config) => { options = config; return 0; };
+        try {
+            const decision = new Promise((resolve,reject) => {
+                wc.once("will-prevent-unload", () => resolve("cancelled"));
+                wc.once("did-finish-load", () => resolve("reloaded"));
+                wc.reload = () => {
+                    wc.executeJavaScript(`(() => {
+                        const field = document.querySelector(".modal_popup textarea");
+                        field.value = "late edit";
+                        field.dispatchEvent(new Event("input"));
+                        return fsDisp.dirty.size;
+                    })()`,true).then(count => {
+                        assert.equal(count,1);
+                        reload.call(wc);
+                    }).catch(reject);
+                };
+            });
+            await js(`void themeChanger("nord")`);
+            assert.equal(await decision,"cancelled");
+            assert.equal(options.buttons[0],"Keep editing");
+        } finally {
+            dialog.showMessageBoxSync = prompt;
+            wc.reload = reload;
+        }
+        assert.equal(await js("document.querySelector('.modal_popup textarea').value"),"late edit");
+        await js(`document.querySelector(".modal_popup textarea").parentElement.querySelector("button").click()`);
+        await wait("!fsDisp.dirty.size");
+        assert.equal(fs.readFileSync(path.join(cwd,"A.txt"),"utf8"),"late edit");
+        await js(`term[2].writelr(${JSON.stringify(marker.replace("IPC-","CANCEL-"))})`);
+        await wait(`${screen(2)}.includes("CANCEL-ready")`);
+        const loaded = new Promise(resolve => wc.once("did-finish-load",resolve));
+        await js("void reloadUI()");
+        await loaded;
+        await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length === 2");
+        assert.equal(await js("settings.theme"),"tron");
+        await wait(`${screen(2)}.includes("CANCEL-ready")`);
+        console.log("Cancelled reload preserved the editor, resumed terminal output and allowed a clean retry with the original theme");
+    }
+    await js("Object.values(modals).forEach(m => m.close())");
+    const folder = "test with ' and $";
+    fs.mkdirSync(path.join(cwd, folder));
+    write(`${folder}/inside.txt`, "inside");
+    await wait(`fsDisp.cwd.some(row => row.name === ${JSON.stringify(folder)})`);
+    await js(`fsDisp.activate(fsDisp.cwd.find(row => row.name === ${JSON.stringify(folder)}), {})`);
+    await wait(`fsDisp.cwd.length === 1 && fsDisp.cwd[0].name === "inside.txt"`);
+    assert.equal(await js("fsDisp.dirpath"), path.join(cwd,folder));
+    await js(`fsDisp.activate(fsDisp.rows.find(row => row.type === "up"), {})`);
+    await wait(`fsDisp.dirpath === ${JSON.stringify(cwd)} && !fsDisp.loading`);
+    console.log(windows ? "Detached directory navigation passed" : "Watcher and shell navigation with a quoted path passed");
+    const audio = fs.readFileSync(path.resolve("src/assets/audio/theme.wav"));
+    write("sound #1.wav",audio);
+    write("icon #1.png",fs.readFileSync(path.resolve("media/linuxIcons/32x32.png")));
+    await js(`(async () => {
+        await fsDisp.readFS(fsDisp.dirpath);
+        for (const name of ["sound #1.wav", "icon #1.png"]) await fsDisp.openFile(fsDisp.cwd.find(row => row.name === name));
+    })()`);
+    await wait(`document.querySelector(".modal_popup img")?.naturalWidth === 32 &&
+        document.querySelector(".modal_popup audio")?.duration > 0`);
+    await wc.executeJavaScript(`document.querySelector(".playpause").click()`, true);
+    await wait(`document.querySelector(".modal_popup audio").currentTime > 0`);
+    const [paused, fraction, volume, muted] = await js(`(() => {
+        const a = document.querySelector(".modal_popup audio");
+        a.pause();
+        const hit = (selector,event,fraction) => {
+            const element = document.querySelector(selector);
+            const {left,width} = element.getBoundingClientRect();
+            element.dispatchEvent(new MouseEvent(event, {clientX:left + width * fraction,bubbles:true}));
+        };
+        hit(".progress","click",0.5);
+        hit(".volume","mousedown",0.25);
+        hit(".volume","mouseup",0.25);
+        document.querySelector(".volume_icon").click();
+        return [a.paused, a.currentTime/a.duration, a.volume, a.muted];
+    })()`);
+    assert.ok(paused && muted && Math.abs(fraction-0.5) < 0.02 && Math.abs(volume-0.25) < 0.04,
+        `Playback controls: ${[paused, fraction, volume, muted]}`);
+    const mediaURL = await js(`document.querySelector(".modal_popup audio").currentSrc`);
+    const range = await js(`(async () => {
+        const result = await fetch(${JSON.stringify(mediaURL)},{headers: {Range: "bytes=10-19"}});
+        return [result.status, result.headers.get("content-range"), Array.from(new Uint8Array(await result.arrayBuffer()))];
+    })()`);
+    assert.deepEqual(range,[206,`bytes 10-19/${audio.length}`,Array.from(audio.subarray(10,20))]);
+    await js("Object.values(modals).forEach(m => m.close())");
+    assert.equal(await js(`fetch(${JSON.stringify(mediaURL)}).then(r => r.status)`),404);
+    console.log("Image, audio playback, seeking, volume, byte-range and closed-view checks passed");
+    if (process.argv.includes("--video")) {
+        // Use Chromium's own codec to make a tiny local test pattern.
+        const bytes = await js(`(async () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 64;
+            const ctx = canvas.getContext("2d");
+            const stream = canvas.captureStream(10);
+            const recorder = new MediaRecorder(stream, {mimeType:"video/webm;codecs=vp8"});
+            const data = new Promise(resolve => recorder.ondataavailable = e => resolve(e.data));
+            recorder.start();
+            for (const color of ["red", "green", "blue"]) {
+                ctx.fillStyle = color;
+                ctx.fillRect(0,0,64,64);
+                await new Promise(resolve => setTimeout(resolve,150));
+            }
+            recorder.stop();
+            stream.getTracks().forEach(t => t.stop());
+            return Array.from(new Uint8Array(await (await data).arrayBuffer()));
+        })()`);
+        assert.ok(bytes.length > 0);
+        write("test.webm", Buffer.from(bytes));
+        write("broken.webm", "invalid data");
+        await js(`(async () => {
+            await fsDisp.readFS(fsDisp.dirpath);
+            await fsDisp.openFile(fsDisp.cwd.find(row => row.name === "test.webm"));
+        })()`);
+        await wait(`document.querySelector("video")?.videoWidth === 64`);
+        const click = selector => wc.executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).click()`, true);
+        await click("video + .media_controls .playpause");
+        await wait(`document.querySelector("video").currentTime > 0`);
+        await click("video + .media_controls .fs");
+        await wait(`document.fullscreenElement?.dataset.fullscreen === "true"`);
+        await click("video + .media_controls .fs");
+        await wait(`!document.fullscreenElement && document.querySelector(".fs").dataset.state === "go-fullscreen"`);
+        await js("Object.values(modals).forEach(m => m.close())");
+        await wait(`!document.querySelector("video")`);
+        await js(`fsDisp.openFile(fsDisp.cwd.find(row => row.name === "broken.webm"))`);
+        await wait(`document.querySelector('.media_container [role="status"]')?.textContent.includes("Cannot play")`);
+        await js("Object.values(modals).forEach(m => m.close())");
+        console.log("VP8 decoding, playback, fullscreen entry and exit, and invalid video handling passed");
+    }
+    write("sample.pdf", documentFixture());
+    await js(`(async () => {
+        await fsDisp.readFS(fsDisp.dirpath);
+        await fsDisp.openFile(fsDisp.cwd.find(row => row.name === "sample.pdf"));
+    })()`);
+    await wait(`document.querySelector(".pdf_canvas")?.width === 128 &&
+        document.querySelector(".pdf_canvas").getAttribute("aria-label") === "Page 1 of 1"`);
+    assert.deepEqual(await js(`Array.from(document.querySelector(".pdf_canvas").getContext("2d").getImageData(2,94,1,1).data)`),
+        [0,0,0,255]);
+    await js("Object.values(modals).forEach(m => m.close())");
+    console.log("Local document loaded and rendered");
+    await js("openSettings().then(() => writeSettingsFile())");
+    const saved = JSON.parse(fs.readFileSync(path.join(root, "settings.json")));
+    assert.equal(saved.audioVolume, 0);
+    assert.deepEqual(saved.env, {EDEX_SMOKE: "ready"});
+    assert.deepEqual(saved.shellArgs, shellArgs);
+    await js("Object.values(modals).forEach(m => m.close())");
+    await wait(`document.querySelector('#mod_cpuinfo_usagecounter0')?.innerText.match(/\\d+%/) &&
+        Number(document.querySelector("#mod_cpuinfo_tasks")?.textContent) > 0 &&
+        document.querySelectorAll("#mod_toplist_table tr").length && mods.globe.globe`);
+    assert.equal(await js(`document.querySelectorAll("#mod_toplist_table tr").length <= 5`), true);
+    const renderer = await js(`(() => {
+        const canvas = mods.globe.globe.domElement;
+        if (!canvas.width || !canvas.height) return null;
+        if (canvas.dataset.renderer !== "2d") return canvas.getContext("webgl") ? "WebGL" : null;
+        const pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data;
+        return pixels.some((value,index) => index % 4 === 3 && value > 0) ? "Canvas 2D" : null;
+    })()`);
+    assert.ok(renderer, "World view failed to render");
+    if (process.argv.includes("--disable-webgl")) assert.equal(renderer, "Canvas 2D");
+    if (process.argv.includes("--require-webgl")) assert.equal(renderer, "WebGL");
+    await js(`document.getElementById("mod_toplist").click()`);
+    await wait(`document.querySelectorAll("#processList tr").length > 0`);
+    assert.equal(await js(`Array.from(document.querySelectorAll("#processList tr")).every(row =>
+        row.cells.length === 8 && !row.textContent.includes("NaN%") && !row.textContent.includes("undefined%"))`), true);
+    assert.equal(await js(`(() => {
+        const rows = document.querySelectorAll("#processList tr");
+        const top = document.querySelectorAll("#mod_toplist_table tr");
+        return rows.length <= Number(document.querySelector("#mod_cpuinfo_tasks").textContent) &&
+            top.length === Math.min(5,rows.length) && Array.from(top).every((row,i) =>
+                [0,1,3,4].every((field,k) => row.cells[k].textContent === rows[i].cells[field].textContent));
+    })()`), true);
+    await js(`document.querySelector("#processContainer .pid.header").click()`);
+    await wait(`(() => {
+        const ids = Array.from(document.querySelectorAll("#processList .pid"), cell => Number(cell.textContent));
+        return ids.length > 0 && ids.every((pid,i) => i === 0 || pid <= ids[i-1]);
+    })()`);
+    await js("Object.values(modals).forEach(m => m.close())");
+    await wait(`!document.getElementById("processList")`);
+    await wait(`!mods.toplist.currentlyUpdating && !mods.toplist.details && document.querySelector("#mod_toplist_table tr")`);
+    console.log("Task count and top rows matched the full process table; PID sort and dashboard return passed");
+    console.log(`Editor, settings, CPU, process list and ${renderer} globe passed`);
+    const large = path.join(cwd, "large");
+    fs.mkdirSync(large);
+    for (let i = 0; i < 1000; i++) write(`large/item-${String(i).padStart(4, "0")}.unknown`, "");
+    await js(`fsDisp.readFS(fsDisp.dirpath)`);
+    const measurement = await js(`(async () => {
+        const start = performance.now();
+        await fsDisp.readFS(fsDisp.cwd.find(row => row.name === 'large').path);
+        const {filesContainer: list} = fsDisp;
+        return [fsDisp.cwd.length, list.childElementCount, list.scrollHeight, Math.round(performance.now() - start)];
+    })()`);
+    assert.equal(measurement[0], 1000);
+    assert.ok(measurement[1] > 0 && measurement[1] < 1000);
+    console.log(`1,000 files: ${measurement[1]} initial DOM children, ${measurement[3]} ms through first layout`);
+    await js("fsDisp.filesContainer.scrollTop = fsDisp.filesContainer.scrollHeight");
+    await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
+    await js("fsDisp.toggleListview(); fsDisp.filesContainer.scrollTop = fsDisp.filesContainer.scrollHeight");
+    await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
+    // Keep a real program waiting for input on the alternate screen across
+    // a theme change. Check both buffers, including the original scrollback.
+    const alternate = `term[2].term.buffer.active.type === "alternate" && ${screen(2)}.includes("ALT-ready")`;
+    if (!windows) {
+        const command = String.raw`printf '\033[?1049h\033[2J\033[HALT-%s' "$EDEX_SMOKE"; IFS= read -r answer; printf '\033[?1049lKEYS-%s\n' "$answer"`;
+        await js(`term[2].writelr(${JSON.stringify(command)})`);
+        await wait(alternate);
+    }
+    const load = new Promise(resolve => wc.once("did-finish-load", resolve));
+    await js(`void themeChanger(Object.keys(profile.themes).find(t => t !== settings.theme))`);
+    await load;
+    await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length");
+    assert.deepEqual(await js("Object.values(term).map(t => t.id)"), [ids[0], ids[2]]);
+    assert.equal(await js("currentTerm"), 2);
+    if (!windows) {
+        await wait(alternate);
+        await js(`for (const key of [document.querySelector('#keyboard [data-cmd="o"]'),
+                    document.querySelector('#keyboard [data-cmd="k"]'), document.querySelector(".keyboard_enter")]) {
+            key.dispatchEvent(new MouseEvent("mousedown", {bubbles:true, cancelable:true}));
+            key.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
+        }`);
+        await wait(`term[2].term.buffer.active.type === "normal" && ${screen(2)}.includes("KEYS-ok")`);
+        console.log("Alternate screen restored and on-screen keyboard input returned to the waiting shell");
+        await wait(`${screen(0)}.includes("FLOW-ready")`);
+        assert.deepEqual(await js(`${screen(2)}.match(/ROW-\\d{4}/g)`),
+            Array.from({length:128}, (_,n) => `ROW-${String(n+1).padStart(4,"0")}`));
+    }
+    await wait(`${screen(2)}.includes("IPC-ready")`);
+    await js(`term[2].writelr(${JSON.stringify(marker.replace('IPC-', 'RELOAD-'))})`);
+    await wait(`${screen(2)}.includes("RELOAD-ready")`);
+    console.log("Theme reload retained sessions, active tab and terminal contents");
+    if (process.argv.includes("--themes")) {
+        const themes = await js("Object.keys(profile.themes)");
+        for (const name of themes) {
+            const loaded = new Promise(resolve => wc.once("did-finish-load", resolve));
+            await js(`void themeChanger(${JSON.stringify(name)})`);
+            await loaded;
+            await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length && window.mods?.netstat");
+            assert.equal(await js("settings.theme"),name);
+            assert.equal(await js("currentTerm"),2);
+            assert.equal(await js(`term[2].term.options.fontFamily === theme.terminal.fontFamily &&
+                term[2].term.options.theme.foreground === theme.terminal.foreground &&
+                document.querySelector("#terminal2 .xterm-screen")?.clientHeight > 0 &&
+                [...document.fonts].every(face => face.status === "loaded")`),true,name);
+            await wait(`${screen(2)}.includes("RELOAD-ready")`);
+            if (name === "tron-fulltype") assert.equal(await js("fsDisp.filesContainer.childElementCount"),0);
+        }
+        const layouts = await js("Object.keys(profile.layouts)");
+        for (const name of layouts) {
+            assert.equal(await js(`(() => {
+                const name = ${JSON.stringify(name)};
+                remakeKeyboard(name);
+                return document.querySelectorAll('#keyboard .keyboard_key').length === Object.values(profile.layouts[name]).flat().length;
+            })()`),true,name);
+        }
+        console.log(`Loaded ${themes.length} themes and rebuilt ${layouts.length} keyboards in Chromium`);
+    }
+    if (process.argv.includes("--cancel-reload")) {
+        // Also test the window manager's close path. Exercise Chromium's
+        // native edit operation and both responses to the actual unload event.
+        await wait(`fsDisp.cwd.some(row => row.name === "A.txt")`);
+        await js(`fsDisp.openFile(fsDisp.cwd.find(row => row.name === "A.txt"))`);
+        await wc.executeJavaScript(`document.querySelector(".modal_popup textarea").select()`, true);
+        await wc.insertText("close pending");
+        await wait("fsDisp.dirty.size === 1");
+        const prompt = dialog.showMessageBoxSync;
+        const choices = [];
+        dialog.showMessageBoxSync = (_win, config) => {
+            choices.push(config);
+            return choices.length === 1 ? 0 : 1;
+        };
+        const closed = new Promise(resolve => win.once("closed", () => resolve("closed")));
+        // Keep Electron alive long enough to check the file after closing.
+        app.once("window-all-closed", () => {});
+        try {
+            const kept = new Promise(resolve => wc.once("will-prevent-unload", () => resolve("kept")));
+            win.close();
+            assert.equal(await Promise.race([closed, kept]), "kept");
+            assert.equal(await js(`document.querySelector(".modal_popup textarea").value`), "close pending");
+            assert.equal(await js("fsDisp.dirty.size"), 1);
+            win.close();
+            await closed;
+            assert.equal(choices.length, 2);
+            for (const choice of choices) {
+                assert.deepEqual(choice.buttons, ["Keep editing", "Discard"]);
+                assert.equal(choice.defaultId, 0);
+                assert.equal(choice.cancelId, 0);
+            }
+            assert.equal(fs.readFileSync(path.join(cwd, "A.txt"), "utf8"), "late edit");
+        } finally {
+            dialog.showMessageBoxSync = prompt;
+        }
+        console.log("Window close kept the pending edit, then discarded it only on explicit confirmation");
+    }
+    assert.deepEqual(outbound, []);
+    assert.deepEqual(errors, []);
+    console.log("PASS: no renderer errors or outbound web requests");
+}
+
+function finish(code) {
+    if (code === 0) fs.writeFileSync(path.join(root, "smoke-complete"), "ok", {flag: "wx"});
+    if (win && !win.isDestroyed()) win.destroy();
+    app.exit(code);
+}
+setTimeout(() => { console.error("Smoke test deadline exceeded"); finish(1); }, deadline).unref();
+run().then(() => finish(0), error => { console.error(error); finish(1); });

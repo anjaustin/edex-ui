@@ -1,89 +1,35 @@
-const cluster = require("cluster");
+const { parentPort } = require("node:worker_threads");
+const si = require("systeminformation");
+const { processList } = require("./process-list");
 
-if (cluster.isMaster) {
-    const electron = require("electron");
-    const ipc = electron.ipcMain;
-    const signale = require("signale");
-    // Also, leave a core available for the renderer process
-    const osCPUs = require("os").cpus().length - 1;
-    // See #904
-    const numCPUs = (osCPUs > 7) ? 7 : osCPUs;
-
-    const si = require("systeminformation");
-
-    cluster.setupMaster({
-        exec: require("path").join(__dirname, "_multithread.js")
-    });
-
-    let workers = [];
-    cluster.on("fork", worker => {
-        workers.push(worker.id);
-    });
-
-    for (let i = 0; i < numCPUs; i++) {
-        cluster.fork();
-    }
-
-    signale.success("Multithreaded controller ready");
-
-    var lastID = 0;
-
-    function dispatch(type, id, arg) {
-        let selectedID = lastID+1;
-        if (selectedID > numCPUs-1) selectedID = 0;
-
-        cluster.workers[workers[selectedID]].send(JSON.stringify({
-            id,
-            type,
-            arg
-        }));
-
-        lastID = selectedID;
-    }
-
-    var queue = {};
-    ipc.on("systeminformation-call", (e, type, id, ...args) => {
-        if (!si[type]) {
-            signale.warn("Illegal request for systeminformation");
-            return;
-        }
-
-        if (args.length > 1 || workers.length <= 0) {
-            si[type](...args).then(res => {
-                if (e.sender) {
-                    e.sender.send("systeminformation-reply-"+id, res);
-                }
-            });
+// Avoid passing full process command lines, serial numbers or connection details to the UI.
+const fields = {
+    cpu: ["brand", "manufacturer", "cores", "speedMax"],
+    cpuCurrentSpeed: ["avg", "max"],
+    mem: ["total", "active", "available", "free", "swapused", "swaptotal"],
+    fsSize: ["mount", "size", "used", "use"],
+    networkStats: ["tx_sec", "rx_sec", "tx_bytes", "rx_bytes"],
+    networkConnections: ["peerAddress", "state"],
+    networkInterfaces: ["iface", "ip4", "internal", "operstate", "default"],
+    blockDevices: ["mount", "type", "name", "label", "removable"],
+    system: ["model", "manufacturer"], chassis: ["type"], battery: ["acConnected", "isCharging", "percent"]
+};
+parentPort.on("message", async ({ id, method, arg }) => {
+    try {
+        let data;
+        if (method === "processes") {
+            data = processList(await si.processes(), arg);
+        } else if (process.platform === "darwin" && method === "networkInterfaces") {
+            data = await require("./darwin-interfaces").darwinInterfaces(si);
         } else {
-            queue[id] = e.sender;
-            dispatch(type, id, args[0]);
+            data = arg === undefined ? await si[method]() : await si[method](arg);
         }
-    });
-
-    cluster.on("message", (worker, msg) => {
-        msg = JSON.parse(msg);
-        try {
-            if (!queue[msg.id].isDestroyed()) {
-                queue[msg.id].send("systeminformation-reply-"+msg.id, msg.res);
-                delete queue[msg.id];
-            }
-        } catch(e) {
-            // Window has been closed, ignore.
+        if (fields[method]) {
+            const pick = row => Object.fromEntries(fields[method].map(field => [field, row[field]]));
+            data = Array.isArray(data) ? data.map(pick) : pick(data);
         }
-    });
-} else if (cluster.isWorker) {
-    const signale = require("signale");
-    const si = require("systeminformation");
-
-    signale.info("Multithread worker started at "+process.pid);
-
-    process.on("message", msg => {
-        msg = JSON.parse(msg);
-        si[msg.type](msg.arg).then(res => {
-            process.send(JSON.stringify({
-                id: msg.id,
-                res
-            }));
-        });
-    });
-}
+        parentPort.postMessage({ id, data });
+    } catch (error) {
+        parentPort.postMessage({ id, error: error.message });
+    }
+});

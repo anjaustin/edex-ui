@@ -4,7 +4,7 @@ class Conninfo {
 
         // Create DOM
         this.parent = document.getElementById(parentId);
-        this.parent.innerHTML += `<div id="mod_conninfo">
+        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_conninfo">
             <div id="mod_conninfo_innercontainer">
                 <h1>NETWORK TRAFFIC<i>UP / DOWN, MB/S</i></h1>
                 <h2>TOTAL<i>0B OUT, 0B IN</i></h2>
@@ -12,11 +12,11 @@ class Conninfo {
                 <canvas id="mod_conninfo_canvas_bottom"></canvas>
                 <h3>OFFLINE</h3>
             </div>
-        </div>`;
+        </div>`);
 
         this.current = document.querySelector("#mod_conninfo_innercontainer > h1 > i");
         this.total = document.querySelector("#mod_conninfo_innercontainer > h2 > i");
-        this._pb = require("pretty-bytes");
+        this._pb = require("pretty-bytes").default;
 
         // Init Smoothie
         let TimeSeries = require("smoothie").TimeSeries;
@@ -71,7 +71,11 @@ class Conninfo {
             return;
         } else {
             document.querySelector("div#mod_conninfo").setAttribute("class", "");
-            window.si.networkStats(window.mods.netstat.iface).then(data => {
+            if (this.updating) return;
+            this.updating = true;
+            const iface = window.mods.netstat.iface;
+            window.si.networkStats(iface).then(data => {
+                if (window.mods.netstat.iface !== iface) return;
 
                 let max0 = this.series[0].maxValue;
                 let max1 = -this.series[1].minValue;
@@ -81,12 +85,16 @@ class Conninfo {
                     this.series[0].maxValue = max1;
                 }
 
-                this.series[0].append(time, data[0].tx_sec/125000);
-                this.series[1].append(time, -data[0].rx_sec/125000);
+                if (!data[0]) return;
+                const up = Math.max(0, data[0].tx_sec) / 1e6;
+                const down = Math.max(0, data[0].rx_sec) / 1e6;
+                if (!Number.isFinite(up) || !Number.isFinite(down)) return;
+                this.series[0].append(time, up);
+                this.series[1].append(time, -down);
 
                 this.total.innerText = `${this._pb(data[0].tx_bytes)} OUT, ${this._pb(data[0].rx_bytes)} IN`.toUpperCase();
-                this.current.innerText = "UP " + parseFloat(data[0].tx_sec/125000).toFixed(2) + " DOWN " + parseFloat(data[0].rx_sec/125000).toFixed(2);
-            });
+                this.current.innerText = `UP ${up.toFixed(2)} DOWN ${down.toFixed(2)} MB/s`;
+            }).catch(console.warn).finally(() => { this.updating = false; });
         }
     }
 }

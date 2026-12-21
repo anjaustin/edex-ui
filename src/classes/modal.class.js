@@ -5,12 +5,9 @@ class Modal {
         if (!options || !options.type) throw "Missing parameters";
 
         this.type = options.type;
-        this.id = require("nanoid").nanoid();
-        while (typeof window.modals[this.id] !== "undefined") {
-            this.id = require("nanoid")();
-        }
+        this.id = crypto.randomUUID();
         this.title = options.title || options.type || "Modal window";
-        this.message = options.message || "Lorem ipsum dolor sit amet.";
+        this.message = options.message || "";
         this.onclose = onclose;
         this.classes = "modal_popup";
         let buttons = [];
@@ -24,41 +21,44 @@ class Modal {
             case "error":
                 this.classes += " error";
                 zindex = 1500;
-                buttons.push({label:"PANIC", action:"window.modals['"+this.id+"'].close();"}, {label:"RELOAD", action:"window.location.reload(true);"});
+                buttons.push({label:"PANIC", action: () => this.close()}, {label:"RELOAD", action: () => window.reloadUI()});
                 augs.push("tr-clip", "bl-rect", "r-clip");
                 break;
             case "warning":
                 this.classes += " warning";
                 zindex = 1000;
-                buttons.push({label:"OK", action:"window.modals['"+this.id+"'].close();"});
+                buttons.push({label:"OK", action: () => this.close()});
                 augs.push("bl-clip", "tr-clip", "r-rect", "b-rect");
                 break;
             case "custom":
                 this.classes += " info custom";
                 zindex = 500;
-                buttons = options.buttons || [];
-                buttons.push({label:"Close", action:"window.modals['"+this.id+"'].close();"});
+                buttons = [...(options.buttons || [])];
+                buttons.push({label:"Close", action: () => this.close()});
                 augs.push("tr-clip", "bl-clip");
                 break;
             default:
                 this.classes += " info";
                 zindex = 500;
-                buttons.push({label:"OK", action:"window.modals['"+this.id+"'].close();"});
+                buttons.push({label:"OK", action: () => this.close()});
                 augs.push("tr-clip", "bl-clip");
                 break;
         }
 
         let DOMstring = `<div id="modal_${this.id}" class="${this.classes}" style="z-index:${zindex+Object.keys(window.modals).length};" augmented-ui="${augs.join(" ")} exe">
-            <h1>${this.title}</h1>
-            ${this.type === "custom" ? options.html : "<h5>"+this.message+"</h5>"}
-            <div>`;
-            buttons.forEach(b => {
-                DOMstring += `<button onclick="${b.action}">${b.label}</button>`;
-            });
-        DOMstring += `</div>
+            <h1></h1>
+            ${this.type === "custom" ? options.html : "<h5></h5>"}
+            <div></div>
         </div>`;
 
         this.close = () => {
+            if (this.closed || options.beforeClose?.() === false) return;
+            this.closed = true;
+            window.removeEventListener("mousemove", modalMousemoveHandler);
+            window.removeEventListener("mouseup", modalMouseupHandler);
+            window.removeEventListener("touchmove", modalTouchmoveHandler);
+            window.removeEventListener("touchend", modalTouchendHandler);
+            window.removeEventListener("touchcancel", modalTouchendHandler);
             let modalElement = document.getElementById("modal_"+this.id);
             modalElement.setAttribute("class", "modal_popup "+this.type+" blink");
             window.audioManager.denied.play();
@@ -89,6 +89,15 @@ class Modal {
         let tmp = document.createElement("div");
         tmp.innerHTML = DOMstring;
         let element = tmp.firstChild;
+        this.element = element;
+        element.querySelector("h1").textContent = this.title;
+        if (this.type !== "custom") element.querySelector("h5").textContent = this.message;
+        for (const button of buttons) {
+            const control = document.createElement("button");
+            control.textContent = button.label;
+            control.addEventListener("click", button.action);
+            element.lastElementChild.append(control);
+        }
 
         element.addEventListener("mousedown", () => {
             this.focus();
@@ -118,15 +127,15 @@ class Modal {
 
         draggedModal.zindex = draggedModal.getAttribute("style");
 
-        // Wait for correct rendering of medias and such before calculating rect size
-        setTimeout(() => {
+        const startDrag = () => {
             let rect = draggedModal.getBoundingClientRect();
             draggedModal.posX = rect.left;
             draggedModal.posY = rect.top;
-        }, 500);
+        };
 
         // Mouse
         function modalMousedownHandler(e) {
+            startDrag();
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
@@ -153,6 +162,7 @@ class Modal {
 
         // Touch
         function modalTouchstartHandler(e) {
+            startDrag();
             draggedModal.lastMouseX = e.changedTouches[0].clientX;
             draggedModal.lastMouseY = e.changedTouches[0].clientY;
 
@@ -160,6 +170,7 @@ class Modal {
 
             window.addEventListener("touchmove", modalTouchmoveHandler);
             window.addEventListener("touchend", modalTouchendHandler);
+            window.addEventListener("touchcancel", modalTouchendHandler);
         }
         function modalTouchmoveHandler(e) {
             draggedModal.posX = draggedModal.posX + (e.changedTouches[0].clientX - draggedModal.lastMouseX);
@@ -174,10 +185,10 @@ class Modal {
             draggedModal.setAttribute("style", `${draggedModal.zindex}left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`);
 
             window.removeEventListener("touchend", modalTouchendHandler);
+            window.removeEventListener("touchcancel", modalTouchendHandler);
         }
         dragTarget.addEventListener("touchstart", modalTouchstartHandler);
 
-        return this.id;
     }
 }
 

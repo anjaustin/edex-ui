@@ -2,22 +2,19 @@ class LocationGlobe {
     constructor(parentId) {
         if (!parentId) throw "Missing parameters";
 
-        const path = require("path");
-
-        this._geodata = require(path.join(__dirname, "assets/misc/grid.json"));
-        require(path.join(__dirname, "assets/vendor/encom-globe.js"));
+        this._geodata = require("../assets/misc/grid.json");
         this.ENCOM = window.ENCOM;
 
         // Create DOM and include lib
         this.parent = document.getElementById(parentId);
-        this.parent.innerHTML += `<div id="mod_globe">
+        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_globe">
             <div id="mod_globe_innercontainer">
                 <h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1>
                 <h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo">0.0000, 0.0000</i></h2>
                 <div id="mod_globe_canvas_placeholder"></div>
                 <h3>OFFLINE</h3>
             </div>
-        </div>`;
+        </div>`);
 
         this.lastgeo = {};
         this.conns = [];
@@ -27,8 +24,13 @@ class LocationGlobe {
             let container = document.getElementById("mod_globe_innercontainer");
             let placeholder = document.getElementById("mod_globe_canvas_placeholder");
 
-            // Create Globe
-            this.globe = new this.ENCOM.Globe(placeholder.offsetWidth, placeholder.offsetHeight, {
+            // Probe before initializing the legacy THREE renderer: without
+            // WebGL it tries to use a null context after logging an error.
+            try {
+                const gl = document.createElement("canvas").getContext("webgl", {antialias: true, alpha: true});
+                gl?.getExtension("WEBGL_lose_context")?.loseContext();
+                const Globe = gl ? this.ENCOM.Globe : CanvasGlobe;
+                this.globe = new Globe(placeholder.offsetWidth, placeholder.offsetHeight, {
                 font: window.theme.cssvars.font_main,
                 data: [],
                 tiles: this._geodata.tiles,
@@ -43,36 +45,27 @@ class LocationGlobe {
                 introLinesColor: window.theme.globe.marker || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
                 maxPins: 300,
                 maxMarkers: 100
-            });
+                });
+            } catch (error) {
+                placeholder.textContent = "WORLD VIEW UNAVAILABLE";
+                console.warn(error);
+                return;
+            }
 
             // Place Globe
             placeholder.remove();
             container.append(this.globe.domElement);
 
-            // Init animations
-            this._animate = () => {
-                if (window.mods.globe.globe) {
-                    window.mods.globe.globe.tick();
-                }
-                if (window.mods.globe._animate) {
-                    setTimeout(() => {
-                        try {
-                            requestAnimationFrame(window.mods.globe._animate);
-                        } catch(e) {
-                            // We probably got caught in a theme change. Print it out but everything should keep running fine.
-                            console.warn(e);
-                        }
-                    }, 1000 / 30);
-                }
-            };
             this.globe.init(window.theme.colors.light_black, () => {
-                this._animate();
+                this.startAnimation();
                 window.audioManager.scan.play();
             });
 
             // resize handler
             this.resizeHandler = () => {
                 let canvas = document.querySelector("div#mod_globe canvas");
+                if (!canvas?.offsetWidth || !canvas.offsetHeight) return;
+                if (this.globe instanceof CanvasGlobe) return this.globe.resize(canvas.offsetWidth, canvas.offsetHeight);
                 window.mods.globe.globe.camera.aspect = canvas.offsetWidth / canvas.offsetHeight;
                 window.mods.globe.globe.camera.updateProjectionMatrix();
                 window.mods.globe.globe.renderer.setSize(canvas.offsetWidth, canvas.offsetHeight);
@@ -81,15 +74,8 @@ class LocationGlobe {
 
             // Connections
             this.conns = [];
-            this.addConn = ip => {
-                let data = null;
-                try {
-                    data = window.mods.netstat.geoLookup.get(ip);
-                } catch {
-                    // do nothing
-                }
-                let geo = (data !== null ? data.location : {});
-                if (geo.latitude && geo.longitude) {
+            this.addConn = (ip, geo) => {
+                if (Number.isFinite(geo?.latitude) && Number.isFinite(geo.longitude)) {
                     const lat = Number(geo.latitude);
                     const lon = Number(geo.longitude);
                     window.mods.globe.conns.push({
@@ -100,6 +86,7 @@ class LocationGlobe {
             };
             this.removeConn = ip => {
                 let index = this.conns.findIndex(x => x.ip === ip);
+                if (index < 0) return;
                 this.conns[index].pin.remove();
                 this.conns.splice(index, 1);
             };
@@ -116,11 +103,12 @@ class LocationGlobe {
                 }
             }
 
-            this.globe.addConstellation(constellation);
+            this.globe.addConstellation?.(constellation);
         }, 2000);
 
         // Init updaters when intro animation is done
         setTimeout(() => {
+            if (!this.globe) return;
             this.updateLoc();
             this.locUpdater = setInterval(() => {
                 this.updateLoc();
@@ -133,35 +121,59 @@ class LocationGlobe {
         }, 4000);
     }
 
+    startAnimation() {
+        // At 60 Hz on macOS the original loop normally draws every 50 ms.
+        // Use the same wall-clock boundaries as the CPU charts (50 ms per
+        // pixel, 500 ms delay). ENCOM advances by elapsed time, so a late
+        // frame needs only one tick. Keep the independent timer elsewhere.
+        const align = window.edex.platform === "darwin" && Math.round(window.profile.displayFrequency) === 60;
+        let previous;
+        const queue = () => {
+            if (this._animate) requestAnimationFrame(this._animate);
+        };
+        this._animate = () => {
+            if (align) {
+                const bucket = Math.floor(Date.now() / 50);
+                if (bucket !== previous) {
+                    previous = bucket;
+                    this.globe.tick();
+                }
+                queue();
+            } else {
+                this.globe.tick();
+                setTimeout(queue, 1000 / 30);
+            }
+        };
+        this._animate();
+    }
+
     addRandomConnectedMarkers() {
         const randomLat = this.getRandomInRange(40, 90, 3);
         const randomLong = this.getRandomInRange(-180, 0, 3);
         this.globe.addMarker(randomLat, randomLong, '');
         this.globe.addMarker(randomLat - 20, randomLong + 150, '', true);
     }
-    addTemporaryConnectedMarker(ip) {
-        let data = window.mods.netstat.geoLookup.get(ip);
-        let geo = (data !== null ? data.location : {});
-        if (geo.latitude && geo.longitude) {
+    async addTemporaryConnectedMarker(ip) {
+        if (!this.globe) return;
+        const geo = (await window.edex.lookup([ip]).catch(() => ({})))[ip];
+        if (Number.isFinite(geo?.latitude) && Number.isFinite(geo.longitude)) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
 
-            window.mods.globe.conns.push({
-                ip,
-                pin: window.mods.globe.globe.addPin(lat, lon, "", 1.2)
-            });
+            const pin = this.globe.addPin(lat, lon, "", 1.2);
             let mark = window.mods.globe.globe.addMarker(lat, lon, '', true);
             setTimeout(() => {
+                pin.remove();
                 mark.remove();
             }, 3000);
         }
     }
     removeMarkers() {
-        this.globe.markers.forEach(marker => { marker.remove(); });
+        this.globe.markers.slice().forEach(marker => { marker.remove(); });
         this.globe.markers = [];
     }
     removePins() {
-        this.globe.pins.forEach(pin => {
+        this.globe.pins.slice().forEach(pin => {
             pin.remove();
         });
         this.globe.pins = [];
@@ -177,10 +189,10 @@ class LocationGlobe {
             this.removePins();
             this.removeMarkers();
             this.conns = [];
-            this.lastgeo = {
-                latitude: 0,
-                longitude: 0
-            };
+            this.lastgeo = {};
+        } else if (!window.mods.netstat.ipinfo?.geo) {
+            document.querySelector("div#mod_globe").classList.remove("offline");
+            document.querySelector("i.mod_globe_headerInfo").textContent = "UNKNOWN";
         } else {
             this.updateConOnlineConnection().then(() => {
                 document.querySelector("div#mod_globe").setAttribute("class", "");
@@ -190,7 +202,7 @@ class LocationGlobe {
         }
     }
     async updateConOnlineConnection() {
-        let newgeo = window.mods.netstat.ipinfo.geo;
+        const newgeo = {...window.mods.netstat.ipinfo.geo};
         newgeo.latitude = Math.round(newgeo.latitude*10000)/10000;
         newgeo.longitude = Math.round(newgeo.longitude*10000)/10000;
 
@@ -209,30 +221,92 @@ class LocationGlobe {
         this.lastgeo = newgeo;
         document.querySelector("div#mod_globe").setAttribute("class", "");
     }
-    updateConns() {
-        if (!window.mods.globe.globe || window.mods.netstat.offline) return false;
-        window.si.networkConnections().then(conns => {
-            let newconns = [];
-            conns.forEach(conn => {
-                let ip = conn.peeraddress;
-                let state = conn.state;
-                if (state === "ESTABLISHED" && ip !== "0.0.0.0" && ip !== "127.0.0.1" && ip !== "::") {
-                    newconns.push(ip);
-                }
-            });
+    async updateConns() {
+        if (this.updating || !window.profile.geoAvailable || !this.globe || window.mods.netstat.offline) return;
+        this.updating = true;
+        try {
+            const connections = await window.si.networkConnections();
+            const ips = new Set(connections.filter(c => c.state === "ESTABLISHED" && c.peerAddress)
+                .map(c => c.peerAddress));
+            for (const {ip} of this.conns.slice()) {
+                if (!ips.delete(ip)) this.removeConn(ip);
+            }
+            if (ips.size) {
+                const locations = await window.edex.lookup(Array.from(ips).slice(0, 256));
+                for (const [ip, geo] of Object.entries(locations)) this.addConn(ip, geo);
+            }
+        } catch (error) {
+            console.warn(error);
+        } finally {
+            this.updating = false;
+        }
+    }
+}
 
-            this.conns.forEach(conn => {
-                if (newconns.indexOf(conn.ip) !== -1) {
-                    newconns.splice(newconns.indexOf(conn.ip), 1);
-                } else {
-                    this.removeConn(conn.ip);
-                }
-            });
-
-            newconns.forEach(ip => {
-                this.addConn(ip);
-            });
-        });
+// Project the same ENCOM land tiles onto a 2D canvas on systems where
+// Chromium cannot create a WebGL context. Keep the rotation and live pins.
+class CanvasGlobe {
+    constructor(width, height, options) {
+        this.options = options;
+        this.domElement = document.createElement("canvas");
+        this.domElement.dataset.renderer = "2d";
+        this.ctx = this.domElement.getContext("2d");
+        this.pins = [];
+        this.markers = [];
+        this.points = options.tiles.map(({b}) => b[0]);
+        this.started = performance.now();
+        this.resize(width, height);
+    }
+    init(_background, ready) { ready(); }
+    resize(width, height) {
+        this.domElement.width = width;
+        this.domElement.height = height;
+        this.tick();
+    }
+    addPin(lat, lon) { return this.place(this.pins, lat, lon); }
+    addMarker(lat, lon) { return this.place(this.markers, lat, lon); }
+    place(list, lat, lon) {
+        const theta = (180 - lon) * Math.PI / 180;
+        const phi = (90 - lat) * Math.PI / 180;
+        const point = {
+            x: 500 * Math.sin(phi) * Math.cos(theta), y: 500 * Math.cos(phi), z: 500 * Math.sin(phi) * Math.sin(theta),
+            remove() {
+                const index = list.indexOf(point);
+                if (index >= 0) list.splice(index, 1);
+            }
+        };
+        list.push(point);
+        return point;
+    }
+    tick() {
+        const {width, height} = this.domElement;
+        const {viewAngle, dayLength, markerColor, pinColor} = this.options;
+        const angle = (performance.now() - this.started) * 2 * Math.PI / dayLength;
+        const sin = Math.sin(angle), cos = Math.cos(angle);
+        const tilt = Math.sin(viewAngle), up = Math.cos(viewAngle);
+        const radius = Math.min(width, height) * 0.42;
+        const scale = radius / 500;
+        const ctx = this.ctx;
+        ctx.clearRect(0, 0, width, height);
+        ctx.strokeStyle = markerColor;
+        ctx.globalAlpha = 0.35;
+        ctx.beginPath();
+        ctx.arc(width / 2, height / 2, radius, 0, 2 * Math.PI);
+        ctx.stroke();
+        const draw = (points, color, size) => {
+            ctx.fillStyle = color;
+            for (const {x,y,z} of points) {
+                const depth = x * sin + z * cos;
+                if (depth * up + y * tilt <= 0) continue;
+                const px = width / 2 + (x * cos - z * sin) * scale;
+                const py = height / 2 - (y * up - depth * tilt) * scale;
+                ctx.fillRect(px - size / 2, py - size / 2, size, size);
+            }
+        };
+        draw(this.points, markerColor, Math.max(1, radius / 75));
+        ctx.globalAlpha = 1;
+        draw(this.pins, pinColor, 3);
+        draw(this.markers, markerColor, 5);
     }
 }
 

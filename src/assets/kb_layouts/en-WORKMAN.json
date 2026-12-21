@@ -176,14 +176,14 @@
         },
         {
             "name": "F",
-            "cmd": "F",
+            "cmd": "f",
             "shift_cmd": "F",
             "ctrl_cmd": "~~~CTRLSEQ11~~~",
             "alt_cmd": "~~~CTRLSEQ1~~~f"
         },
         {
             "name": "U",
-            "cmd": "U",
+            "cmd": "u",
             "shift_cmd": "U",
             "ctrl_cmd": "\r",
             "alt_cmd": "~~~CTRLSEQ1~~~u"
@@ -195,8 +195,9 @@
             "alt_cmd": "~~~CTRLSEQ1~~~p"
         },
         {
-            "name": ":",
-            "cmd": ":",
+            "name": ";",
+            "cmd": ";",
+            "shift_name": ":",
             "shift_cmd": ":",
             "ctrl_cmd": "~~~CTRLSEQ12~~~",
             "alt_cmd": "~~~CTRLSEQ1~~~;"
@@ -250,7 +251,7 @@
         {
             "name": "T",
             "cmd": "t",
-            "shift_cmd": "t",
+            "shift_cmd": "T",
             "ctrl_cmd": "~~~CTRLSEQ16~~~",
             "alt_cmd": "~~~CTRLSEQ1~~~t"
         },
@@ -431,3 +432,4 @@
             "cmd": "~~~CTRLSEQ1~~~OC"
         }
     ]
+}

@@ -4,8 +4,7 @@ class Cpuinfo {
 
         // Create initial DOM
         this.parent = document.getElementById(parentId);
-        this.parent.innerHTML += `<div id="mod_cpuinfo">
-        </div>`;
+        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_cpuinfo"></div>`);
         this.container = document.getElementById("mod_cpuinfo");
 
         // Init Smoothie
@@ -14,17 +13,16 @@ class Cpuinfo {
 
         this.series = [];
         this.charts = [];
-        window.si.cpu().then(data => {
-            let divide = Math.floor(data.cores/2);
+        const initialize = () => window.si.cpu().then(data => {
+            let divide = Math.ceil(data.cores/2);
             this.divide = divide;
+            this.maxSpeed = data.speedMax;
 
-            let cpuName = data.manufacturer+data.brand;
-            cpuName = cpuName.substr(0, 30);
-            cpuName.substr(0, Math.min(cpuName.length, cpuName.lastIndexOf(" ")));
+            const cpuName = `${data.manufacturer} ${data.brand}`.slice(0, 30);
 
             let innercontainer = document.createElement("div");
             innercontainer.setAttribute("id", "mod_cpuinfo_innercontainer");
-            innercontainer.innerHTML = `<h1>CPU USAGE<i>${cpuName}</i></h1>
+            innercontainer.innerHTML = `<h1>CPU USAGE<i></i></h1>
                 <div>
                     <h1># <em>1</em> - <em>${divide}</em><br>
                     <i id="mod_cpuinfo_usagecounter0">Avg. --%</i></h1>
@@ -37,8 +35,8 @@ class Cpuinfo {
                 </div>
                 <div>
                     <div>
-                        <h1>${(process.platform === "win32") ? "CORES" : "TEMP"}<br>
-                        <i id="mod_cpuinfo_temp">${(process.platform === "win32") ? data.cores : "--°C"}</i></h1>
+                        <h1>${(window.edex.platform === "win32") ? "CORES" : "TEMP"}<br>
+                        <i id="mod_cpuinfo_temp">${(window.edex.platform === "win32") ? data.cores : "--°C"}</i></h1>
                     </div>
                     <div>
                         <h1>SPD<br>
@@ -53,7 +51,11 @@ class Cpuinfo {
                         <i id="mod_cpuinfo_tasks">---</i></h1>
                     </div>
                 </div>`;
+            innercontainer.querySelector("i").textContent = cpuName;
+            if (data.cores === 1) innercontainer.querySelector("#mod_cpuinfo_canvas_1").parentElement.style.display = "none";
             this.container.append(innercontainer);
+            this.tasks = innercontainer.querySelector("#mod_cpuinfo_tasks");
+            if (this.taskCount !== undefined) this.tasks.textContent = this.taskCount;
 
             for (var i = 0; i < 2; i++) {
                 this.charts.push(new SmoothieChart({
@@ -99,15 +101,13 @@ class Cpuinfo {
             // Init updater
             this.updatingCPUload = false;
             this.updateCPUload();
-            if (process.platform !== "win32") {this.updateCPUtemp();}
+            if (window.edex.platform !== "win32") {this.updateCPUtemp();}
             this.updatingCPUspeed = false;
             this.updateCPUspeed();
-            this.updatingCPUtasks = false;
-            this.updateCPUtasks();
             this.loadUpdater = setInterval(() => {
                 this.updateCPUload();
             }, 500);
-            if (process.platform !== "win32") {
+            if (window.edex.platform !== "win32") {
                 this.tempUpdater = setInterval(() => {
                     this.updateCPUtemp();
                 }, 2000);
@@ -115,10 +115,11 @@ class Cpuinfo {
             this.speedUpdater = setInterval(() => {
                 this.updateCPUspeed();
             }, 1000);
-            this.tasksUpdater = setInterval(() => {
-                this.updateCPUtasks();
-            }, 5000);
+        }, error => {
+            console.warn(error);
+            setTimeout(initialize, 5000);
         });
+        initialize();
     }
     updateCPUload() {
         if (this.updatingCPUload) return;
@@ -126,10 +127,11 @@ class Cpuinfo {
         window.si.currentLoad().then(data => {
             let average = [[], []];
 
-            if (!data.cpus) return; // Prevent memleak in rare case where systeminformation takes extra time to retrieve CPU info (see github issue #216)
+            if (!data?.cpus) return;
 
             data.cpus.forEach((e, i) => {
-                this.series[i].append(new Date().getTime(), e.load);
+                if (!this.series[i] || !Number.isFinite(e.load)) return;
+                this.series[i].append(Date.now(), e.load);
 
                 if (i < this.divide) {
                     average[0].push(e.load);
@@ -138,7 +140,7 @@ class Cpuinfo {
                 }
             });
             average.forEach((stats, i) => {
-                average[i] = Math.round(stats.reduce((a, b) => a + b, 0)/stats.length);
+                average[i] = stats.length ? Math.round(stats.reduce((a, b) => a + b, 0)/stats.length) : "--";
 
                 try {
                     document.getElementById(`mod_cpuinfo_usagecounter${i}`).innerText = `Avg. ${average[i]}%`;
@@ -146,42 +148,32 @@ class Cpuinfo {
                     // Fail silently, DOM element is probably getting refreshed (new theme, etc)
                 }
             });
-            this.updatingCPUload = false;
-        });
+        }).catch(console.warn).finally(() => { this.updatingCPUload = false; });
     }
     updateCPUtemp() {
+        if (this.updatingCPUtemp) return;
+        this.updatingCPUtemp = true;
         window.si.cpuTemperature().then(data => {
             try {
-                document.getElementById("mod_cpuinfo_temp").innerText = `${data.max}°C`;
+                document.getElementById("mod_cpuinfo_temp").innerText = data.max > 0 ? `${data.max}°C` : "--°C";
             } catch(e) {
                 // See above notice
             }
-        });
+        }).catch(console.warn).finally(() => { this.updatingCPUtemp = false; });
     }
     updateCPUspeed() {
         if (this.updatingCPUspeed) return;
-        this.updatingCPUspeed = true
-        window.si.cpu().then(data => {
-            try {
-                document.getElementById("mod_cpuinfo_speed_min").innerText = `${data.speed}GHz`;
-                document.getElementById("mod_cpuinfo_speed_max").innerText = `${data.speedMax}GHz`;
-            } catch(e) {
-                // See above notice
-            }
-            this.updatingCPUspeed = false;
-        });
+        this.updatingCPUspeed = true;
+        window.si.cpuCurrentSpeed().then(data => {
+            const ghz = n => Number.isFinite(n) && n > 0 ? `${n}GHz` : "--GHz";
+            document.getElementById("mod_cpuinfo_speed_min").innerText = ghz(data.avg);
+            document.getElementById("mod_cpuinfo_speed_max").innerText = ghz(this.maxSpeed || data.max);
+        }).catch(console.warn).finally(() => { this.updatingCPUspeed = false; });
     }
-    updateCPUtasks() {
-        if (this.updatingCPUtasks) return;
-        this.updatingCPUtasks = true;
-        window.si.processes().then(data => {
-            try {
-                document.getElementById("mod_cpuinfo_tasks").innerText = `${data.all}`;
-            } catch(e) {
-                // See above notice
-            }
-            this.updatingCPUtasks = false;
-        });
+    updateCPUtasks(count) {
+        // The first process snapshot can arrive before cpu() builds the panel.
+        this.taskCount = count;
+        if (this.tasks) this.tasks.textContent = count;
     }
 }
 

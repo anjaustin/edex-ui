@@ -338,7 +338,7 @@
         {
             "name": "Z",
             "cmd": "z",
-            "shift_cmd": "Y",
+            "shift_cmd": "Z",
             "ctrl_cmd": "~~~CTRLSEQ17~~~",
             "alt_cmd": "~~~CTRLSEQ1~~~z"
         },

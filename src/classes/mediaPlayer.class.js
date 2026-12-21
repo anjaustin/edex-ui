@@ -2,7 +2,7 @@ class MediaPlayer {
     constructor(opts) {
         const modalElementId = "modal_" + opts.modalId;
         const type = opts.type;
-        const icons = require("./assets/icons/file-icons.json");
+        const icons = require("../assets/icons/file-icons.json");
         const iconcolor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
         const mediaContainer = document.getElementById(modalElementId).querySelector(".media_container");
         const media = document.getElementById(modalElementId).querySelector(type);
@@ -17,8 +17,24 @@ class MediaPlayer {
         const mediaTime = document.getElementById(modalElementId).querySelector(".media_time");
 
         let volumeDrag = false;
-        let fullscreenVisible = true;
         let fullscreenTimeout;
+        const controller = new AbortController();
+        const options = { signal: controller.signal };
+        const status = document.createElement("div");
+        status.setAttribute("role","status");
+        mediaContainer.append(status);
+        const report = error => {
+            if (!controller.signal.aborted && error.name !== "AbortError") status.textContent = error.message;
+        };
+        this.dispose = () => {
+            controller.abort();
+            clearTimeout(fullscreenTimeout);
+            mediaContainer.removeEventListener("mousemove", this.handleFullscreenControls);
+            if (document.fullscreenElement === mediaContainer) document.exitFullscreen().catch(report);
+            media.pause();
+            media.replaceChildren();
+            media.load();
+        };
         media.controls = false;
         mediaControls.setAttribute("data-state", "visible");
 
@@ -49,37 +65,18 @@ class MediaPlayer {
                 </svg>`;
         };
 
-        this.handleFullscreen = () => {
-            if (document.fullscreenElement) {
-                document.exitFullscreen();
-                this.setFullscreenData(false);
-
-                mediaContainer.removeEventListener('mousemove', this.handleFullscreenControls);
-                fullscreenVisible = true;
-                clearTimeout(fullscreenTimeout);
-                this.fullscreenVisible();
-            } else {
-                mediaContainer.requestFullscreen();
-                this.setFullscreenData(true);
-
-                fullscreenVisible = false;
-                this.fullscreenHidden();
-                mediaContainer.addEventListener('mousemove', this.handleFullscreenControls);
-            }
+        this.handleFullscreen = async () => {
+            status.textContent = "";
+            try {
+                if (document.fullscreenElement === mediaContainer) await document.exitFullscreen();
+                else await mediaContainer.requestFullscreen();
+            } catch (error) { report(error); }
         };
 
         this.handleFullscreenControls = () => {
-            if (!fullscreenVisible) {
-                fullscreenVisible = true
-                this.fullscreenVisible();
-
-                clearTimeout(fullscreenTimeout);
-
-                fullscreenTimeout = setTimeout(() => {
-                    fullscreenVisible = false;
-                    this.fullscreenHidden();
-                }, 2000);
-            }
+            this.fullscreenVisible();
+            clearTimeout(fullscreenTimeout);
+            fullscreenTimeout = setTimeout(this.fullscreenHidden, 2000);
         };
 
         this.fullscreenHidden = () => {
@@ -103,14 +100,13 @@ class MediaPlayer {
                 (seconds < 10 ? "0" : "") + seconds;
         };
 
-        this.updateVolume = (x) => {
-            let vol = (x - (volumeBar.offsetLeft + volumeBar.offsetParent.offsetLeft)) / volumeBar.clientWidth;
-            if (vol > 1) {
-                vol = 1;
-            }
-            if (vol < 0) {
-                vol = 0;
-            }
+        const fraction = (element,x) => {
+            const {left,width} = element.getBoundingClientRect();
+            if (width > 0) return Math.max(0,Math.min(1,(x - left) / width));
+        };
+        this.updateVolume = x => {
+            const vol = fraction(volume,x);
+            if (vol == null) return;
             volumeBar.style.clip = "rect(0px, " + ((vol * 100) / 20) + "vw,2vh,0px)";
             media.volume = vol;
             this.updateVolumeIcon(vol);
@@ -125,18 +121,24 @@ class MediaPlayer {
 
         media.addEventListener("loadedmetadata", () => {
             mediaTime.textContent = "00:00:00";
+            status.textContent = "";
         });
+        const failed = () => report(Error(`Cannot play this ${type} file.`));
+        media.addEventListener("error", failed, options);
+        media.querySelector("source")?.addEventListener("error", failed, options);
         media.addEventListener("play", () => { this.changeButtonState("playpause") }, false);
         media.addEventListener("pause", () => { this.changeButtonState("playpause") }, false);
         media.addEventListener("timeupdate", () => {
-            progressBar.style.width = Math.floor((media.currentTime / media.duration) * 100) + "%";
+            if (Number.isFinite(media.duration) && media.duration > 0) {
+                progressBar.style.width = Math.floor((media.currentTime / media.duration) * 100) + "%";
+            }
             mediaTime.textContent = this.mediaTimeToHMS(media.currentTime);
         });
 
         volume.addEventListener("mousedown", (e) => {
             volumeDrag = true;
             media.muted = false;
-            this.updateVolume(e.pageX);
+            this.updateVolume(e.clientX);
         });
 
         volumeIcon.addEventListener("click", () => {
@@ -152,28 +154,39 @@ class MediaPlayer {
         });
 
         progress.addEventListener("click", function(e) {
-            const pos = (e.pageX - (this.offsetLeft + this.offsetParent.offsetLeft)) / this.offsetWidth;
+            const pos = fraction(progress,e.clientX);
+            if (pos == null || !Number.isFinite(media.duration) || media.duration <= 0) return;
             media.currentTime = pos * media.duration;
         });
         playpause.addEventListener("click", () => {
-            (media.paused || media.ended) ? media.play(): media.pause();
+            if (media.paused || media.ended) media.play().catch(report);
+            else media.pause();
         });
         if (fullscreen) fullscreen.addEventListener("click", () => { this.handleFullscreen() });
 
         document.addEventListener("fullscreenchange", () => {
-            this.setFullscreenData(!!(document.fullscreenElement));
-        });
+            const active = document.fullscreenElement === mediaContainer;
+            this.setFullscreenData(active);
+            if (active) {
+                this.handleFullscreenControls();
+                mediaContainer.addEventListener("mousemove", this.handleFullscreenControls, options);
+            } else {
+                clearTimeout(fullscreenTimeout);
+                mediaContainer.removeEventListener("mousemove", this.handleFullscreenControls);
+                this.fullscreenVisible();
+            }
+        }, options);
         document.addEventListener("mouseup", (e) => {
             if (volumeDrag) {
                 volumeDrag = false;
-                this.updateVolume(e.pageX);
+                this.updateVolume(e.clientX);
             }
-        });
+        }, options);
         document.addEventListener("mousemove", (e) => {
             if (volumeDrag) {
-                this.updateVolume(e.pageX);
+                this.updateVolume(e.clientX);
             }
-        });
+        }, options);
     }
 }
 

@@ -29,16 +29,16 @@ class HardwareInspector {
         }, 20000);
     }
     updateInfo() {
-        window.si.system().then(d => {
-            window.si.chassis().then(e => {
-                document.getElementById("mod_hardwareInspector_manufacturer").innerText = this._trimDataString(d.manufacturer);
-                document.getElementById("mod_hardwareInspector_model").innerText = this._trimDataString(d.model, d.manufacturer, e.type);
-                document.getElementById("mod_hardwareInspector_chassis").innerText = e.type;
-            });
-        });
+        if (this.updating) return;
+        this.updating = true;
+        Promise.all([window.si.system(), window.si.chassis()]).then(([d, e]) => {
+            document.getElementById("mod_hardwareInspector_manufacturer").innerText = this._trimDataString(d.manufacturer);
+            document.getElementById("mod_hardwareInspector_model").innerText = this._trimDataString(d.model, d.manufacturer, e.type);
+            document.getElementById("mod_hardwareInspector_chassis").innerText = e.type;
+        }).catch(console.warn).finally(() => { this.updating = false; });
     }
     _trimDataString(str, ...filters) {
-        return str.trim().split(" ").filter(word => {
+        return (str || "").trim().split(" ").filter(word => {
             if (typeof filters !== "object") return true;
 
             return !filters.includes(word);
