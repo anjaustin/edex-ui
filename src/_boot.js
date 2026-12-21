@@ -5,7 +5,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { Profile } = require("./profile");
 const { Files, atomicWrite } = require("./files");
-const { TerminalSession } = require("./terminal-session");
+const { TerminalSession, closeTerminals } = require("./terminal-session");
 const { Monitor } = require("./monitor");
 const { Network } = require("./network");
 
@@ -145,7 +145,7 @@ async function start({ show = true, env, webgl = true } = {}) {
         closing = true;
         detach();
         monitor.stop();
-        for (const terminal of sessions.values()) terminal.dispose();
+        closeTerminals(app, sessions.values()).catch(error => console.error(error));
         if (restarting) app.relaunch();
     };
     win.once("closed", shutdown);

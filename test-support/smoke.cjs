@@ -482,7 +482,8 @@ async function run() {
 function finish(code) {
     if (code === 0) fs.writeFileSync(path.join(root, "smoke-complete"), "ok", {flag: "wx"});
     if (win && !win.isDestroyed()) win.destroy();
-    app.exit(code);
+    if (code === 0) app.quit();
+    else app.exit(code);
 }
 setTimeout(() => { console.error("Smoke test deadline exceeded"); finish(1); }, deadline).unref();
 run().then(() => finish(0), error => { console.error(error); finish(1); });

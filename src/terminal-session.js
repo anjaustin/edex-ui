@@ -128,4 +128,38 @@ class TerminalSession {
         this.onExit(this);
     }
 }
-module.exports = { TerminalSession, cwdFor };
+
+// Disposing a tab releases the UI immediately. The native PTY can still
+// deliver its final callback while Electron is tearing down the Node runtime.
+// Only defer a quit once the window has actually closed (after beforeunload).
+async function closeTerminals(app, sessions) {
+    const active = Array.from(sessions).filter(session => !session.closed);
+    if (!active.length) return;
+    let quitRequested = false;
+    const deferQuit = event => {
+        event.preventDefault();
+        quitRequested = true;
+    };
+    app.on("will-quit", deferQuit);
+    const subscriptions = [];
+    let deadline;
+    try {
+        const exits = active.map(session => new Promise(resolve => {
+            subscriptions.push(session.tty.onExit(resolve));
+        }));
+        const timeout = new Promise(resolve => {
+            deadline = setTimeout(() => {
+                console.warn("Timed out waiting for terminal shutdown");
+                resolve();
+            }, 2000);
+        });
+        for (const session of active) session.dispose();
+        await Promise.race([Promise.all(exits), timeout]);
+    } finally {
+        clearTimeout(deadline);
+        for (const sub of subscriptions) sub.dispose();
+        app.off("will-quit", deferQuit);
+        if (quitRequested) app.quit();
+    }
+}
+module.exports = { TerminalSession, cwdFor, closeTerminals };

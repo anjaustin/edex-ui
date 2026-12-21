@@ -481,7 +481,7 @@ test('PDF viewer: next page requested during rendering is drawn when ready', t =
 });
 
 // The replacement transport uses a per-session subscription, no network socket.
-const { TerminalSession } = require('./src/terminal-session');
+const { TerminalSession, closeTerminals } = require('./src/terminal-session');
 const { Monitor } = require('./src/monitor');
 const { Profile } = require('./src/profile');
 const fsPromises = require('node:fs/promises');
@@ -515,6 +515,60 @@ function backend() {
     }
     return { create: () => new TerminalSession(1, { shell: 'bash', args: [], env: {}, cwd: '/work' }, noop, spawn) };
 }
+test('Terminal: quit waits for all native exits and resumes once after repeated requests', async t => {
+    const app = new EventEmitter();
+    const quit = t.mock.fn();
+    app.quit = quit;
+    const {create} = backend();
+    const tabs = [create(),create(),create()];
+    const exited = {exitCode:0};
+    tabs[0].tty.kill = () => tabs[0].tty.events.emit('exit',exited);
+    const pending = closeTerminals(app,tabs.values());
+    assert.ok(tabs.every(tab => tab.closed));
+    const preventDefault = t.mock.fn();
+    app.emit('will-quit',{preventDefault});
+    tabs[1].tty.events.emit('exit',exited);
+    await tick();
+    assert.equal(quit.mock.callCount(),0);
+    app.emit('will-quit',{preventDefault});
+    tabs[2].tty.events.emit('exit',exited);
+    await pending;
+    assert.equal(preventDefault.mock.callCount(),2);
+    assert.equal(quit.mock.callCount(),1);
+    assert.equal(app.listenerCount('will-quit'),0);
+    assert.ok(tabs.every(tab => tab.tty.events.eventNames().length===0));
+});
+test('Terminal: natural exit and closing without a quit request do not initiate quit', async () => {
+    const app = new EventEmitter();
+    app.quit = assert.fail;
+    const terminal = backend().create();
+    await closeTerminals(app,[]);
+    const closed = closeTerminals(app,[terminal]);
+    terminal.tty.events.emit('exit',{exitCode:0});
+    await closed;
+    await closeTerminals(app,[terminal]);
+    assert.equal(app.listenerCount('will-quit'),0);
+});
+test('Terminal: a missing native exit callback cannot keep the quit guard installed', async t => {
+    const timers = clock(), app = new EventEmitter();
+    t.mock.method(global,'setTimeout',timers.setTimeout);
+    t.mock.method(global,'clearTimeout',timers.clearTimeout);
+    const warning = t.mock.method(console,'warn',noop);
+    app.quit = t.mock.fn();
+    const terminal = backend().create();
+    const pending = closeTerminals(app,[terminal]);
+    app.emit('will-quit',{preventDefault:noop});
+    assert.equal(timers.jobs.size,1);
+    const [timer] = timers.jobs.values();
+    assert.equal(timer.ms,2000);
+    timer.fn();
+    await pending;
+    assert.equal(app.quit.mock.callCount(),1);
+    assert.equal(warning.mock.callCount(),1);
+    assert.equal(app.listenerCount('will-quit'),0);
+    assert.equal(terminal.tty.events.eventNames().length,0);
+    assert.equal(timers.jobs.size,0);
+});
 test('Terminal: ten closed tabs leave no timers or subscriptions', t => {
     const { create } = backend();
     const timers = clock();
