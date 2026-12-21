@@ -148,6 +148,8 @@ node test-support/run-smoke.cjs --immediate-exit
 
 `--invalid-profile` checks startup with unavailable shell and directory paths, then retries with corrected settings. `--cancel-reload` tests saving a pending edit and resuming terminal output after cancelling a reload. It also checks both “Keep editing” and “Discard” when closing the window. `--immediate-exit` tests a shell that exits during startup.
 
+See the [macOS graphics measurements](test-support/graphics.md) for the rendering paths, CPU comparisons and limits of the checks on Apple silicon.
+
 #### Local settings
 
 Use **Ctrl+Shift+S** for settings and **Ctrl+Shift+K** for shortcuts. Shell arguments are a JSON array of strings; environment variables are a JSON object of strings. Settings that affect shell creation take effect after a restart. Changing themes keeps the shells alive and recreates the terminal views. The old `port` and `experimentalFeatures` settings are ignored.
