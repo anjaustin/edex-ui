@@ -123,17 +123,6 @@
         right: 0.1vh;
     }
 
-    div#mod_clock h1 > * {
-        margin: 0vh -0.1vh;
-    }
-
-    div#mod_sysinfo h1 {
-        font-size: 1vh;
-    }
-    div#mod_sysinfo h2 {
-        font-size: 1.1vh;
-    }
-
     div#mod_cpuinfo_innercontainer > h1:first-child > i {
         font-size: 0.8vh;
     }

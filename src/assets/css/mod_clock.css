@@ -1,4 +1,5 @@
 div#mod_clock {
+    container-type: inline-size;
     display: flex;
     height: 7.41vh;
     padding-top: 0.645vh;
@@ -25,8 +26,16 @@ div#mod_clock::after {
 }
 
 div#mod_clock h1 {
+    /* Scale the digits and their spacing together. The eight slots occupy
+       22.4 units; AM/PM adds another 2.7 units. */
+    --clock-unit: min(1vh, 4.3cqi);
     margin: auto;
-    font-size: 4vh;
+    font-size: calc(4 * var(--clock-unit));
+    white-space: nowrap;
+}
+
+div#mod_clock.mod_clock_twelve h1 {
+    --clock-unit: min(1vh, 3.8cqi);
 }
 
 div#mod_clock span, div#mod_clock em {
@@ -35,16 +44,16 @@ div#mod_clock span, div#mod_clock em {
 }
 
 div#mod_clock span {
-    margin: 0vh 0.2vh;
-    width: 2.3vh;
+    margin: 0 calc(0.2 * var(--clock-unit));
+    width: calc(2.3 * var(--clock-unit));
 }
 
 div#mod_clock em {
     font-style: normal;
-    margin: 0vh 0.3vh;
-    width: 2.5vh;
+    margin: 0 calc(0.3 * var(--clock-unit));
+    width: calc(2.5 * var(--clock-unit));
 }
 
 div#mod_clock.mod_clock_twelve h1 span:last-child {
-    font-size: 1.5vh;
+    font-size: calc(1.5 * var(--clock-unit));
 }

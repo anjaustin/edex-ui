@@ -1,48 +1,59 @@
 div#mod_sysinfo {
+    container-type: inline-size;
+    position: relative;
     display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    height: 5.556vh;
+    flex-wrap: wrap;
+    align-content: center;
+    justify-content: space-evenly;
+    min-height: 5.556vh;
     border-top: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
-    font-size: 1.111vh;
     font-family: var(--font_main_light);
-    letter-spacing: 0.092vh;
+}
+
+div#mod_sysinfo::before, div#mod_sysinfo::after {
+    content: "";
+    position: absolute;
+    top: -0.51vh;
+    height: 0.833vh;
+    border-left: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
 }
 
 div#mod_sysinfo::before {
-    content: "";
-    border-left: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
-    position: relative;
     left: -0.092vh;
-    top: -2.87vh;
-    height: 0.833vh;
 }
 
 div#mod_sysinfo::after {
-    content: "";
-    border-right: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
-    position: relative;
     right: -0.092vh;
-    top: -2.87vh;
-    height: 0.833vh;
 }
 
-div#mod_sysinfo div {
-    height: 100%;
+/* Keep each label and its value together, including the space in the date. */
+div#mod_sysinfo > div {
     box-sizing: border-box;
-    padding: 0.925vh 0.46vh;
+    padding: 0.5vh 1cqi;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-around;
+    gap: 0.35vh;
+    font-size: min(5.6cqi, 1.4vh);
+    line-height: 1.2;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
 }
 
 div#mod_sysinfo h1 {
+    font-size: 0.9em;
     margin: 0vh;
     opacity: 0.5;
 }
 
 div#mod_sysinfo h2 {
+    font-size: 1em;
     margin: 0vh;
+}
+
+@container (width < 18vh) {
+    div#mod_sysinfo > div {
+        flex-basis: 50%;
+        font-size: 1.1vh;
+        text-align: center;
+    }
 }

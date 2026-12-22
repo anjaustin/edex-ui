@@ -561,6 +561,25 @@ async function run() {
                 const errors = [];
                 if (view.top < panel.top || view.bottom > panel.bottom || view.left < panel.left || view.right > panel.right)
                     errors.push("terminal overflow");
+                const info = document.querySelector("#mod_sysinfo");
+                const clock = document.querySelector("#mod_clock_text");
+                const clockBounds = clock.parentElement.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(clock);
+                const time = range.getBoundingClientRect();
+                if (time.left < clockBounds.left || time.right > clockBounds.right ||
+                    clock.lastElementChild.getBoundingClientRect().top >= clock.firstElementChild.getBoundingClientRect().bottom)
+                    errors.push("clock overflow");
+                const bounds = info.getBoundingClientRect();
+                for (const field of info.querySelectorAll("h1, h2")) {
+                    range.selectNodeContents(field);
+                    const text = range.getBoundingClientRect();
+                    const lines = new Set(Array.from(range.getClientRects(), rect => rect.top));
+                    if (text.left < bounds.left || text.right > bounds.right ||
+                        text.top < bounds.top || text.bottom > bounds.bottom ||
+                        lines.size > 1)
+                        errors.push("system info overflow: " + field.textContent);
+                }
                 for (const key of document.querySelectorAll("#keyboard .keyboard_key")) {
                     const r = key.getBoundingClientRect();
                     if (r.width && r.height && !key.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))
@@ -589,6 +608,25 @@ async function run() {
             }
         }
         assert.equal(await js("settings.theme"),"tron");
+        // Long values must not leave POWER alone on the second row.
+        assert.deepEqual(await js(`(() => {
+            const info = document.querySelector("#mod_sysinfo");
+            const width = info.style.width;
+            const values = Array.from(info.querySelectorAll("h2"));
+            const saved = values.map(el => [...el.childNodes]);
+            const rowSizes = size => {
+                info.style.width = size;
+                const rows = Map.groupBy(info.children, cell => cell.offsetTop);
+                return Array.from(rows.values(), row => row.length);
+            };
+            try {
+                ["MAY 28", "8888d08:08", "macOS", "CHARGE"].forEach((text,i) => values[i].textContent = text);
+                return [rowSizes("18.2vh"), rowSizes("16vh")];
+            } finally {
+                info.style.width = width;
+                values.forEach((el,i) => el.replaceChildren(...saved[i]));
+            }
+        })()`),[[4],[2,2]],"System info rows");
         const layouts = await js("Object.keys(profile.layouts)");
         for (const [width,height] of [[1024,768],[1024,767],[1280,1023],[1280,720]]) {
             await resize(width,height);
