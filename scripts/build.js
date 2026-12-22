@@ -3,6 +3,7 @@ const path = require("node:path");
 const {execFileSync} = require("node:child_process");
 const {archivePath,executablePath,verify} = require("../test-support/verify-package.cjs");
 const {sourceIdentity,sha256} = require("./source");
+const {checkInstallers} = require("./check-installers");
 
 const args = process.argv.slice(2);
 for (const arg of args) {
@@ -22,7 +23,6 @@ execFileSync(process.execPath,[require.resolve("electron-builder/cli.js"),"--pub
     `--config.directories.output=${directory}`,...args],{stdio:"inherit"});
 
 const targets = [], hashes = {};
-const installers = {darwin:"dmg", linux:"AppImage", win32:"exe"};
 const platforms = {darwin:"--mac", linux:"--linux", win32:"--win"};
 const requested = Object.keys(platforms).filter(p => args.includes(platforms[p]));
 const architectures = ["arm64","x64"].filter(arch => args.includes(`--${arch}`));
@@ -47,12 +47,9 @@ for (const platform of requested) {
     for (const arch of architectures) {
         if (!built.includes(`${platform}-${arch}`)) throw Error(`Missing ${platform}-${arch} build.`);
     }
-    if (!args.includes("--dir") &&
-        Object.keys(hashes).filter(name => !name.includes("/") && name.endsWith(`.${installers[platform]}`)).length !== built.length) {
-        throw Error(`Expected one ${installers[platform]} installer per ${platform} architecture.`);
-    }
 }
 const manifest = {source,directory,targets,hashes};
+if (!args.includes("--dir")) checkInstallers(directory,manifest);
 save(path.join(directory,"verified.json"),manifest);
 for (const target of targets) save(`dist/verified-${target}.json`,manifest);
 if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT,`directory=${directory}\n`);

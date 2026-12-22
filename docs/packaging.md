@@ -52,7 +52,7 @@ The shortcuts are `npm run build-linux`, `npm run build-darwin` (both Mac archit
 
 If a check says **Build inputs changed**, rebuild from the intended checkout. Even a new commit with unchanged application bytes changes the recorded identity. For **Build output changed**, keep the suspect files separate, investigate the difference and build again in a fresh directory. Never pick an installer by filename or modification time alone. A failed build can leave a partial directory and the previous selection in place.
 
-CI uploads installers and the build record. To compare a downloaded file with its record, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell with the installer path. Compare the result with its entry in `hashes`. The local verification commands also need the checkout and unpacked build tree.
+CI uploads installers and the build record. Extract each CI artifact into its own directory. From the checkout, run `node scripts/check-installers.js <directory>` with the directory containing `verified.json`. This checks the exact installer names for the recorded targets and compares their SHA-256 digests. It works without the unpacked build tree or installed npm dependencies. Use a trusted copy of the record: matching hashes alone cannot authenticate the publisher.
 
 ## Checking the installer
 

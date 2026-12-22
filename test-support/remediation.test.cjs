@@ -6,12 +6,37 @@ const path = require("node:path");
 const {execFileSync} = require("node:child_process");
 const {Profile,validateSettings} = require("../src/profile");
 const {Files, normalizeMounts} = require("../src/files");
+const {checkInstallers} = require("../scripts/check-installers");
+const {sha256} = require("../scripts/source");
 
 async function fixture(t) {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"edex-data-")));
     t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     return dir;
 }
+
+test("Packaging: the installer set must match the recorded architectures and bytes", async t => {
+    const dir = await fixture(t);
+    const record = {targets:["darwin-arm64","darwin-x64","linux-arm64","linux-x64","win32-x64"], hashes:{}};
+    const names = ["eDEX-UI-macOS-arm64.dmg","eDEX-UI-macOS-x64.dmg","eDEX-UI-Linux-arm64.AppImage",
+        "eDEX-UI-Linux-x86_64.AppImage","eDEX-UI-Windows-x64.exe"];
+    for (const name of names) {
+        const file = path.join(dir,name);
+        await fs.writeFile(file,name);
+        record.hashes[name] = sha256(file);
+    }
+    record.hashes["win-unpacked/eDEX-UI.exe"] = "unpacked";
+    assert.deepEqual(checkInstallers(dir,record),[...names].sort());
+    const file = path.join(dir,names[0]);
+    await fs.rename(file,file+".old");
+    assert.throws(() => checkInstallers(dir,record),/files do not match/);
+    await fs.rename(file+".old",file);
+    const wrong = {...record.hashes,"eDEX-UI-macOS-other.dmg":record.hashes[names[0]]};
+    delete wrong[names[0]];
+    assert.throws(() => checkInstallers(dir,{...record,hashes:wrong}),/records do not match/);
+    await fs.writeFile(file,"different bytes");
+    assert.throws(() => checkInstallers(dir,record),/Installer changed/);
+});
 
 test("Settings: a load during validation invalidates the draft, even on a shared profile", async t => {
     const dir = await fixture(t);
