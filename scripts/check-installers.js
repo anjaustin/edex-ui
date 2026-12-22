@@ -20,7 +20,9 @@ function checkInstallers(directory, record) {
     assert.deepEqual(installers(fs.readdirSync(directory)), expected, "Installer files do not match targets");
     for (const name of expected) {
         const file = path.join(directory, name);
-        assert.ok(fs.lstatSync(file).isFile(), `Expected a regular file: ${name}`);
+        const stat = fs.lstatSync(file);
+        assert.ok(stat.isFile(), `Expected a regular file: ${name}`);
+        assert.ok(stat.size > 0, `Empty installer: ${name}`);
         assert.equal(sha256(file), record.hashes[name], `Installer changed: ${name}`);
     }
     return expected;

@@ -1,7 +1,7 @@
 div#mod_hardwareInspector {
+    container-type: inline-size;
     border-top: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
     font-family: var(--font_main_light);
-    letter-spacing: 0.092vh;
     padding: 0.645vh 0vh;
     display: flex;
 }
@@ -32,15 +32,19 @@ div#mod_hardwareInspector_inner {
     justify-content: space-evenly;
     flex-wrap: wrap;
     width: 100%;
+    min-width: 0;
 }
 
 div#mod_hardwareInspector_inner > div {
     text-align: left;
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 div#mod_hardwareInspector_inner > div > * {
-    font-size: 1.3vh;
-    line-height: 1.5vh;
+    font-size: min(12cqi, 1.3vh);
+    line-height: min(14cqi, 1.5vh);
+    letter-spacing: min(0.85cqi, 0.092vh);
     margin: 0vh;
 }
 

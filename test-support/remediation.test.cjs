@@ -36,6 +36,9 @@ test("Packaging: the installer set must match the recorded architectures and byt
     assert.throws(() => checkInstallers(dir,{...record,hashes:wrong}),/records do not match/);
     await fs.writeFile(file,"different bytes");
     assert.throws(() => checkInstallers(dir,record),/Installer changed/);
+    await fs.writeFile(file,"");
+    record.hashes[names[0]] = sha256(file);
+    assert.throws(() => checkInstallers(dir,record),/Empty installer/);
 });
 
 test("Settings: a load during validation invalidates the draft, even on a shared profile", async t => {

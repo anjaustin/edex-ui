@@ -621,12 +621,26 @@ async function run() {
             };
             try {
                 ["MAY 28", "8888d08:08", "macOS", "CHARGE"].forEach((text,i) => values[i].textContent = text);
-                return [rowSizes("18.2vh"), rowSizes("16vh")];
+                return [rowSizes("18.2vh"), rowSizes("16vh"), rowSizes("7vh")];
             } finally {
                 info.style.width = width;
                 values.forEach((el,i) => el.replaceChildren(...saved[i]));
             }
-        })()`),[[4],[2,2]],"System info rows");
+        })()`),[[4],[2,2],[2,2]],"System info rows");
+        assert.equal(await js(`(() => {
+            const hardware = document.querySelector("#mod_hardwareInspector");
+            const width = hardware.style.width;
+            try {
+                hardware.style.width = "7vh";
+                const panel = hardware.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(hardware.querySelector("h1"));
+                const title = range.getBoundingClientRect();
+                return title.left >= panel.left && title.right <= panel.right;
+            } finally {
+                hardware.style.width = width;
+            }
+        })()`),true,"Manufacturer heading in a narrow sidebar");
         const layouts = await js("Object.keys(profile.layouts)");
         for (const [width,height] of [[1024,768],[1024,767],[1280,1023],[1280,720]]) {
             await resize(width,height);
