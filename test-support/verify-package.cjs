@@ -78,6 +78,11 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
     for (const name of fs.readdirSync("src",{recursive:true})) {
         const source = `src/${name.replaceAll("\\","/")}`;
         if (/(^|\/)(node_modules|\.DS_Store)(\/|$)|\.bak$/.test(source) || !fs.statSync(source).isFile()) continue;
+        // The build checks that each literal exclusion contributes to renderer.js.
+        if (pkg.build.files.includes("!" + source)) {
+            assert.ok(!paths.has(source), `Duplicate renderer input: ${source}`);
+            continue;
+        }
         assert.ok(paths.has(source) && fs.readFileSync(source).equals(asar.extractFile(file,source)),source);
         count++;
     }

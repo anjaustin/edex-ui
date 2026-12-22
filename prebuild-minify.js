@@ -13,6 +13,14 @@ const {metafile} = esbuild.buildSync({
     external: ["edex://ui/dist/pdf.mjs"],
     loader: { ".txt": "text" }, target: "es2023", logLevel: "info", metafile: true
 });
+// Literal application exclusions are reviewed one at a time. Do not remove
+// new inputs automatically: a future module may also run in the worker.
+const renderer = Object.values(metafile.outputs).find(output => output.entryPoint === "src/browser.js");
+for (const rule of require("./package.json").build.files) {
+    if (rule.startsWith("!src/") && !rule.includes("*") && !renderer.inputs[rule.slice(1)]?.bytesInOutput) {
+        throw Error(`Excluded source is absent from the renderer: ${rule.slice(1)}`);
+    }
+}
 const packages = new Set();
 function includePackage(file) {
     let dir = path.dirname(file);

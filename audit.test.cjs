@@ -276,6 +276,36 @@ test('Keyboard: all 95 on-screen tab shortcuts stay out of the shell', t => {
     }
     assert.deepEqual(input,[]);
 });
+test('Keyboard: Shift and Caps Lock preserve acute accents on Spanish and Bépo layouts', t => {
+    const {w,doc,input} = ui(t);
+    for (const layout of ['es-ES','es-LAT','fr-BEPO']) {
+        w.remakeKeyboard(layout);
+        const find = selector => doc.querySelector('#keyboard ' + selector);
+        const accent = find('[data-cmd$=" ACUTE"],[data-alt_cmd$=" ACUTE"]');
+        const alt = find('[data-cmd="ESCAPED|-- ALT: RIGHT"]');
+        const shift = find('[data-cmd="ESCAPED|-- SHIFT: LEFT"]');
+        const caps = find('[data-cmd="ESCAPED|-- CAPSLCK: ON"]');
+        const e = find('[data-cmd="e"]');
+        const send = (key,type) => key.dispatchEvent(new w.MouseEvent(type,{bubbles:true,cancelable:true}));
+        const tap = key => { send(key,'mousedown'); send(key,'mouseup'); };
+        for (const mode of ['lower','shift','caps-first','caps-after']) {
+            if (mode === 'caps-first') tap(caps);
+            if (layout === 'fr-BEPO') send(alt,'mousedown');
+            tap(accent);
+            if (layout === 'fr-BEPO') send(alt,'mouseup');
+            if (mode === 'shift') send(shift,'mousedown');
+            if (mode === 'caps-after') tap(caps);
+            assert.equal(w.keyboard.container.dataset.isNextAcute,'true',layout + ' ' + mode);
+            tap(e);
+            if (mode === 'shift') send(shift,'mouseup');
+            if (mode.startsWith('caps')) tap(caps);
+            assert.equal(w.keyboard.container.dataset.isNextAcute,'false');
+        }
+        tap(e);
+        assert.deepEqual(input.splice(0),['é','É','É','É','e'],layout);
+    }
+});
+
 test('Keyboard: switching layouts clears a pending accent and keeps password mode', t => {
     const {w,doc,input} = ui(t);
     w.remakeKeyboard('es-ES');
