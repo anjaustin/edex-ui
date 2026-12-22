@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
  - name: Security policy
-   url: https://github.com/anjaustin/edex-ui/blob/master/SECURITY.md
+   url: https://github.com/anjaustin/edex-ui/blob/main/SECURITY.md
    about: Keep security reports private. Read the policy before sharing details.

@@ -1,36 +1,31 @@
 ---
 name: Bug report
-about: Something's broken or screaming error messages at you? Let's fix it.
+about: Report a reproducible problem in this fork.
 title: ''
 labels: investigation
 
 ---
 
-<!--
-  The following (lightweight) template is made to avoid recurring questions in new bug reports
-  and to facilitate problem diagnosis. You are free to ignore it, but filling it correctly will
-  help a lot. Either way, thanks for taking the time to write a report.
-  Checked checkbox should look like this: [x]
--->
+**Security issue?** Keep details private and follow the [security policy](https://github.com/anjaustin/edex-ui/blob/main/SECURITY.md).
 
+<!-- Remove secrets, usernames, paths, process names, IP addresses and private terminal text from logs and screenshots. Please do not attach your profile. -->
 
-## Technical information
-**Source commit and build command:**
-<!-- Include the output of git rev-parse HEAD and describe local changes. -->
+## What happened?
 
-**Running on:**
- - [ ] Linux
- - [ ] Windows
- - [ ] macOS
+**Expected:**
 
-**How comfortable you are with your system and/or IT in general:**
- - [ ] I'm kind of lost, honestly
- - [ ] I know what's up, I could help you run some commands or checks
- - [ ] My machine is fully under my control, tell me what you need
- - [ ] I attended [Defcon](https://defcon.org) last year
+**Observed:**
 
----
+## Steps to reproduce
 
-## Problem
+1.
+2.
+3.
 
-(Write your report here. Screenshots and step-by-step instructions can help a lot!)
+## Environment
+
+- OS version and architecture (include emulation or translation):
+- Branch, commit (`git rev-parse HEAD`) and local changes, or `source` and `targets` from `verified.json`:
+- Launch or build command:
+- Shell, theme and keyboard layout, if relevant:
+- Does it happen with a [separate profile](https://github.com/anjaustin/edex-ui/blob/main/docs/usage.md#finding-your-profile)?
