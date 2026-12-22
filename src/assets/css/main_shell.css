@@ -42,54 +42,6 @@ section#main_shell > h3.title > p {
     width: 49.8%;
 }
 
-ul#main_shell_tabs {
-    margin: 0;
-    margin-top: -0.70vh;
-    margin-left: -0.74vh;
-    padding: 0;
-    width: calc(100% + 1.48vh);
-    display: flex;
-    box-sizing: border-box;
-    border-bottom: 0.18vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
-    border-top-left-radius: 0.278vh;
-    border-top-right-radius: 0.278vh;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-evenly;
-    flex-wrap: nowrap;
-    overflow: hidden;
-}
-
-ul#main_shell_tabs > li {
-    cursor: pointer;
-    display: block;
-    font-family: var(--font_main);
-    font-weight: normal;
-    width: 100%;
-    padding-top: 0.7vh;
-    padding-bottom: 0.4vh;
-    text-align: center;
-    box-sizing: border-box;
-
-    background: var(--color_light_black);
-    transform: skewX(35deg);
-}
-ul#main_shell_tabs > li > p {
-    margin: 0;
-    transform: skewX(-35deg);
-}
-ul#main_shell_tabs > li:not(:first-child) {
-    border-left: 0.18vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
-}
-
-ul#main_shell_tabs > li.active {
-    background: rgb(var(--color_r), var(--color_g), var(--color_b));
-    color: var(--color_light_black);
-    font-weight: bold;
-    transform: skewX(35deg) scale(1.2);
-    z-index: -1;
-}
-
 div#main_shell_innercontainer, div#main_shell_innercontainer pre {
     height: 100%;
     width: 100%;
@@ -98,27 +50,11 @@ div#main_shell_innercontainer, div#main_shell_innercontainer pre {
 }
 
 div#main_shell_innercontainer pre {
-    z-index: -999;
-    opacity: 0;
     position: relative;
 }
 
-div#main_shell_innercontainer pre.active {
-    z-index: inherit;
-    opacity: 1;
-}
-
-div#main_shell_innercontainer pre#terminal1 {
-    top: -100%;
-}
-div#main_shell_innercontainer pre#terminal2 {
-    top: -200%;
-}
-div#main_shell_innercontainer pre#terminal3 {
-    top: -300%;
-}
-div#main_shell_innercontainer pre#terminal4 {
-    top: -400%;
+section#main_shell.live {
+    transition: none;
 }
 
 /* xterm's matching stylesheet owns viewport, selection and IME positioning. */

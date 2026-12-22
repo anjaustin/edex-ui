@@ -5,30 +5,39 @@ const fs = require("node:fs");
 const path = require("node:path");
 const asar = require("@electron/asar");
 const pkg = require("../package.json");
+const {sourceIdentity,candidate} = require("../scripts/source");
 
-function archivePath(platform, arch) {
+function archivePath(platform, arch, directory = candidate(platform,arch)) {
     const suffix = arch === "x64" ? "" : `-${arch}`;
-    if (platform === "darwin") return path.resolve(`dist/mac${suffix}/eDEX-UI.app/Contents/Resources/app.asar`);
+    if (platform === "darwin") return path.resolve(directory,`mac${suffix}/eDEX-UI.app/Contents/Resources/app.asar`);
     const os = platform === "win32" ? "win" : "linux";
-    return path.resolve(`dist/${os}${suffix}-unpacked/resources/app.asar`);
+    return path.resolve(directory,`${os}${suffix}-unpacked/resources/app.asar`);
+}
+
+function executablePath(platform, arch, directory = candidate(platform,arch)) {
+    const resources = path.dirname(archivePath(platform, arch, directory));
+    if (platform === "darwin") return path.resolve(resources, "../MacOS/eDEX-UI");
+    return path.resolve(resources, "..", platform === "win32" ? "eDEX-UI.exe" : "edex-ui");
 }
 
 function verify(platform, arch, file = archivePath(platform,arch)) {
     assert.ok(["darwin","win32","linux"].includes(platform));
     assert.ok(["arm64","x64"].includes(arch));
     const paths = new Set(asar.listPackage(file).map(name => name.replaceAll("\\","/").replace(/^\//,"")));
+    assert.ok(paths.has("src/dist/source.json"),"Missing build identity. Rebuild from this checkout.");
+    assert.deepEqual(JSON.parse(asar.extractFile(file,"src/dist/source.json")),sourceIdentity(),"Stale build");
     assert.deepEqual([...new Set([...paths].map(name => name.split("/")[0]))].sort(),
         ["LICENSE","node_modules","package.json","src"], "Unexpected archive contents");
     assert.ok(fs.readFileSync("LICENSE").equals(asar.extractFile(file,"LICENSE")));
     const notices = asar.extractFile(file,"src/dist/NOTICES.txt").toString();
     for (const name of ["color","color-convert","color-name","color-string","howler","pretty-bytes",
-        "smoothie","@xterm/xterm","@xterm/addon-fit","@xterm/addon-serialize","@xterm/addon-webgl",
+        "smoothie","@xterm/xterm","@xterm/addon-fit","@xterm/addon-webgl",
         "augmented-ui","pdfjs-dist"]) {
         const dir = `node_modules/${name}`;
         const info = JSON.parse(fs.readFileSync(`${dir}/package.json`));
         const license = fs.readdirSync(dir).find(f => /^licen[cs]e(\.(txt|md))?$/i.test(f));
         assert.ok(notices.includes(`${name}@${info.version} (${info.license})`),name);
-        const source = name === "@xterm/addon-serialize" ? "node_modules/@xterm/addon-fit/LICENSE" : `${dir}/${license}`;
+        const source = `${dir}/${license}`;
         assert.ok(notices.includes(fs.readFileSync(source,"utf8").trim()),name);
     }
     assert.ok(notices.includes("Heather Arthur"));
@@ -117,6 +126,7 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
         }
     }
     console.log(`${platform}/${arch}: ${count} application files and ${expectedBinaries.length} native binaries match; ${modules.size} runtime dependencies and renderer notices verified.`);
+    return expectedBinaries.map(name => path.join(file+".unpacked",name));
 }
 if (require.main === module) verify(process.argv[2] || process.platform, process.argv[3] || process.arch, process.argv[4]);
-module.exports = {archivePath};
+module.exports = {archivePath,executablePath,verify};

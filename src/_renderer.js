@@ -2,7 +2,7 @@ const profile = window.profile;
 window.settings = profile.settings;
 window.shortcuts = profile.shortcuts;
 window.systemUptime = profile.uptime;
-window.passwordMode = String(profile.restore?.passwordMode === true);
+window.passwordMode = "false";
 window._purifyCSS = value => String(value ?? "").replace(/</g, "");
 window._delay = ms => {
     if (window.settings.nointro || profile.nointro) return Promise.resolve();
@@ -15,14 +15,16 @@ window.onerror = (msg, path, line) => {
     const boot = document.getElementById("boot_screen");
     if (boot) boot.append(document.createTextNode(`${msg} at ${path}:${line}`));
 };
-// Load UI theme
+// Only remove faces installed by this view, including on repeated refreshes.
+const themeFaces = new Set();
 window._loadTheme = theme => {
 
     if (document.querySelector("style.theming")) {
         document.querySelector("style.theming").remove();
     }
 
-    // Load fonts
+    for (const face of themeFaces) document.fonts.delete(face);
+    themeFaces.clear();
     for (const name of new Set([theme.cssvars.font_main, theme.cssvars.font_main_light, theme.terminal.fontFamily])) {
         const file = encodeURIComponent(name.toLowerCase().replace(/ /g, "_") + ".woff2");
         // Both faces use 1000 units/em. Match the original cap height (690)
@@ -32,6 +34,7 @@ window._loadTheme = theme => {
             sizeAdjust: `${100 * scale}%`, ascentOverride: `${76 / scale}%`, descentOverride: `${24 / scale}%`
         } : {};
         const face = new FontFace(name, `url("edex://ui/fonts/${file}")`, options);
+        themeFaces.add(face);
         document.fonts.add(face);
         face.load().catch(console.warn);
     }
@@ -267,7 +270,7 @@ async function initUI() {
 
     greeter.remove();
 
-    // Attach PTYs before the monitoring panels start their initial samples.
+    // Create the one PTY only after its input and output view is mounted.
     window.mods = {};
     await initShell();
 
@@ -310,122 +313,72 @@ async function initUI() {
 }
 
 async function initShell() {
-    let shellContainer = document.getElementById("main_shell");
-    shellContainer.innerHTML += `
-        <ul id="main_shell_tabs">
-            <li id="shell_tab0" class="active"><p>MAIN SHELL</p></li>
-            <li id="shell_tab1"><p>EMPTY</p></li>
-            <li id="shell_tab2"><p>EMPTY</p></li>
-            <li id="shell_tab3"><p>EMPTY</p></li>
-            <li id="shell_tab4"><p>EMPTY</p></li>
-        </ul>
-        <div id="main_shell_innercontainer">
-            <pre id="terminal0" class="active"></pre>
-            <pre id="terminal1"></pre>
-            <pre id="terminal2"></pre>
-            <pre id="terminal3"></pre>
-            <pre id="terminal4"></pre>
-        </div>`;
-    for (const tab of document.querySelectorAll("#main_shell_tabs li")) {
-        tab.tabIndex = 0;
-        tab.setAttribute("role", "button");
-        tab.addEventListener("keydown", event => {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                if (!event.repeat) tab.click();
-            }
-        });
-        tab.addEventListener("click", () => window.focusShellTab(Number(tab.id.slice(-1))));
-    }
-    window.term = {};
-    window.currentTerm = profile.restore?.active ?? profile.sessions[0]?.slot ?? 0;
+    const shell = document.getElementById("main_shell");
+    shell.classList.add("live");
+    shell.insertAdjacentHTML("beforeend", `<div id="main_shell_innercontainer"><pre id="terminal"></pre></div>`);
+    const host = document.getElementById("terminal");
+    const client = window.term = new Terminal(host);
     window.fsDisp = new FilesystemDisplay({ parentId: "filesystem" });
-    window.edex.output((id, type, data, receipt) => {
-        const client = Object.values(window.term).find(t => t?.id === id);
-        client?.receive(type, data, receipt);
-    });
-    for (const session of profile.sessions) {
-        try { await connect(session); }
-        catch (error) { console.warn(error); }
+    window.fsDisp.followShell();
+    const unsubscribe = window.edex.output((...args) => client.receive(...args));
+    const title = shell.querySelector("h3.title p:last-child");
+    client.onprocesschange = name => { title.textContent = name; };
+    const dispose = () => {
+        if (window.term !== client) return;
+        unsubscribe();
+        window.term = null;
+        client.term.dispose();
+        host.replaceChildren();
+        title.textContent = "SHELL CLOSED";
+    };
+    client.onclose = event => {
+        dispose();
+        host.textContent = `Shell exited (status ${event.exitCode}${event.signal ? `, signal ${event.signal}` : ""}). Restart eDEX to start a new shell.`;
+    };
+    window.addEventListener("pagehide", dispose, {once:true});
+    client.fit();
+    client.term.focus();
+    try {
+        await window.edex.terminalReady(client.term.cols, client.term.rows);
+    } catch (error) {
+        dispose();
+        host.textContent = `Could not start shell: ${error.message}`;
     }
-    delete profile.restore;
-    if (!window.term[window.currentTerm]) window.currentTerm = Object.values(window.term)[0]?.slot ?? 0;
-    selectTab(window.currentTerm);
     window.onmouseup = event => {
-        if (window.keyboard.linkedToTerm && !event.target.closest?.("[role=button]")) window.term[window.currentTerm]?.term.focus();
+        if (window.keyboard.linkedToTerm && !event.target.closest?.("[role=button]")) window.term?.term.focus();
     };
     document.getElementById("filesystem").style.opacity = 1;
     window.updateCheck = new UpdateChecker();
     if (profile.warnings.length) new Modal({ type: "warning", title: "Configuration", message: profile.warnings.join("\n") });
 }
 
-const opening = new Map();
-let requestedTab;
-
-function tabLabel(slot, label) {
-    const text = document.createElement("p");
-    text.textContent = label;
-    document.getElementById(`shell_tab${slot}`).replaceChildren(text);
-}
-
-function selectTab(slot) {
-    const client = window.term[slot];
-    if (!client && Object.keys(window.term).length) return;
-    window.currentTerm = client ? slot : 0;
-    for (let i = 0; i < 5; i++) {
-        const active = !!client && i === slot;
-        const tab = document.getElementById(`shell_tab${i}`);
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", String(active));
-        document.getElementById(`terminal${i}`).classList.toggle("active", active);
+window.applyAppearance = async () => {
+    window._loadTheme(profile.themes[window.settings.theme]);
+    window.remakeKeyboard(window.settings.keyboard, false);
+    const files = document.getElementById("filesystem");
+    files.classList.toggle("hideDotfiles", window.settings.hideDotfiles);
+    files.classList.toggle("list-view", window.settings.fsListView);
+    window.mods.clock?.updateClock();
+    const {r,g,b} = window.theme;
+    const color = `rgb(${r},${g},${b})`;
+    for (const panel of [window.mods.cpuinfo, window.mods.conninfo]) {
+        for (const chart of panel?.charts || []) {
+            for (const series of chart.seriesSet) series.options.strokeStyle = color;
+            if (panel === window.mods.conninfo) {
+                chart.options.labels.fillStyle = color;
+                chart.options.grid.strokeStyle = `rgba(${r},${g},${b},0.4)`;
+            }
+        }
     }
-    if (!client) return;
-    client.fit();
-    if (window.keyboard.linkedToTerm) client.term.focus();
-    window.fsDisp.followTab();
-    client.resendCWD();
-}
-
-async function connect({id, slot}) {
-    const client = new Terminal({id, slot});
-    window.term[slot] = client;
-    tabLabel(slot, slot ? `SHELL ${slot + 1}` : "MAIN SHELL");
-    client.onprocesschange = name => tabLabel(slot, `#${slot + 1} - ${name}`);
-    client.onclose = () => {
-        if (window.term[slot] !== client) return;
-        delete window.term[slot];
-        client.term.dispose();
-        document.getElementById(`terminal${slot}`).replaceChildren();
-        tabLabel(slot, "EMPTY");
-        if (window.currentTerm === slot) selectTab(Object.values(window.term)[0]?.slot);
-    };
-    try {
-        if (client.restored) await client.restored;
-        if (await window.edex.attach(id) === false) return client.onclose();
-    }
-    catch (error) {
-        client.onclose();
-        throw error;
-    }
-}
-
-window.focusShellTab = async slot => {
-    if (!Number.isInteger(slot) || slot < 0 || slot > 4 || !window.term) return;
-    requestedTab = slot;
-    window.audioManager.folder.play();
-    if (opening.has(slot)) return opening.get(slot);
-    if (window.term[slot]) return selectTab(slot);
-
-    tabLabel(slot, "LOADING...");
-    const task = window.edex.spawn(slot, window.term[window.currentTerm]?.id)
-        .then(connect).then(() => {
-            if (requestedTab === slot || !window.term[window.currentTerm]) selectTab(slot);
-        }).catch(error => {
-            tabLabel(slot, "RETRY");
-            console.warn(error);
-        }).finally(() => opening.delete(slot));
-    opening.set(slot, task);
-    return task;
+    window.mods.globe?.applyTheme(color);
+    window.audioManager.dispose();
+    window.audioManager = new AudioManager();
+    await document.fonts.ready;
+    window.term?.applyTheme();
+    window.keyboard.fit();
+    if (!window.fsDisp.disks && !window.fsDisp.failed) window.fsDisp.render(window.fsDisp.cwd, false, true);
+    window.dispatchEvent(new Event("resize"));
+    if (profile.warnings.length) new Modal({type:"warning",title:"Configuration",message:profile.warnings.join("\n")});
 };
 
-window.addEventListener("resize", () => window.term?.[window.currentTerm]?.fit());
+window.addEventListener("resize", () => window.term?.fit());

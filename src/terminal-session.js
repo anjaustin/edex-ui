@@ -1,4 +1,3 @@
-const { randomUUID } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { readlink } = require("node:fs/promises");
@@ -16,32 +15,27 @@ async function cwdFor(pid) {
 }
 
 class TerminalSession {
-    constructor(slot, options, onExit, spawn = require("node-pty").spawn) {
-        this.id = randomUUID();
-        this.slot = slot;
+    constructor(options, send, onExit, spawn = require("node-pty").spawn) {
         this.cwd = options.cwd;
-        this.pending = "";
+        this.send = send;
         this.sent = 0;
         this.receipt = 0;
         this.closed = false;
         this.detached = process.platform === "win32";
         this.tty = spawn(options.shell, options.args, {
-            name: "xterm-256color", cols: 80, rows: 24, cwd: options.cwd, env: options.env
+            name: "xterm-256color", cols: options.cols, rows: options.rows, cwd: options.cwd, env: options.env
         });
         this.onExit = onExit;
         this.subscriptions = [
             this.tty.onData(data => {
                 if (this.closed) return;
-                if (this.send) this.forward(data);
-                else {
-                    this.pending += data;
-                    if (this.pending.length >= outputWindow) this.pause();
-                }
+                this.forward(data);
                 if (this.checking) this.changed = true;
                 else if (!this.timer && !this.detached) this.timer = setTimeout(() => this.update(), 750);
             }),
             this.tty.onExit(event => this.dispose(event))
         ];
+        send(this.detached ? "fallback" : "cwd", this.cwd);
     }
     pause() {
         if (this.paused) return;
@@ -54,8 +48,7 @@ class TerminalSession {
         this.tty.resume();
     }
     forward(data) {
-        // Bound the IPC queue as well as the initial buffer. Have xterm
-        // acknowledge parsing once per window, not on every keystroke.
+        // Bound the IPC queue. Have xterm acknowledge parsing once per window.
         this.sent += data.length;
         if (this.sent < outputWindow) return this.send("data", data);
         this.pause();
@@ -92,21 +85,6 @@ class TerminalSession {
             this.timer = !this.closed && this.changed ? setTimeout(() => this.update(), 750) : null;
         }
     }
-    describe() { return {id: this.id, slot: this.slot}; }
-    attach(send) {
-        if (this.closed) throw Error("Terminal exited");
-        this.send = send;
-        send(this.detached || this.fallback ? "fallback" : "cwd", this.cwd);
-        if (this.process) send("process", this.process);
-        if (this.pending) this.forward(this.pending);
-        this.pending = "";
-        if (this.sent < outputWindow) this.resume();
-    }
-    detach() {
-        this.send = null;
-        this.sent = 0;
-        if (this.pending.length < outputWindow) this.resume();
-    }
     write(data, binary) {
         if (typeof data === "string" && !this.closed) this.tty.write(binary ? Buffer.from(data, "latin1") : data);
     }
@@ -119,47 +97,49 @@ class TerminalSession {
         this.closed = true;
         clearTimeout(this.timer);
         this.subscriptions.forEach(s => s.dispose());
-        this.pending = "";
-        this.send?.("exit", event);
-        this.detach();
+        if (event) this.send("exit", event);
+        this.send = null;
         if (!event) {
+            if (this.paused) this.tty.resume();
             try { this.tty.kill(); } catch (error) { console.warn(error.message); }
         }
-        this.onExit(this);
+        this.onExit(event);
     }
 }
 
-// Disposing a tab releases the UI immediately. The native PTY can still
+// Disposing the shell releases the UI immediately. The native PTY can still
 // deliver its final callback while Electron is tearing down the Node runtime.
 // Only defer a quit once the window has actually closed (after beforeunload).
-async function closeTerminals(app, sessions) {
-    const active = Array.from(sessions).filter(session => !session.closed);
-    if (!active.length) return;
+async function closeTerminal(app, session) {
+    if (!session || session.closed) return;
     let quitRequested = false;
     const deferQuit = event => {
         event.preventDefault();
         quitRequested = true;
     };
     app.on("will-quit", deferQuit);
-    const subscriptions = [];
-    let deadline;
+    let deadline, escalation, subscription;
     try {
-        const exits = active.map(session => new Promise(resolve => {
-            subscriptions.push(session.tty.onExit(resolve));
-        }));
+        const exit = new Promise(resolve => { subscription = session.tty.onExit(resolve); });
+        if (process.platform !== "win32" && session.tty.pid) {
+            // An interactive program may ignore SIGHUP. Once the window has
+            // gone, the application has no way to hand its PTY back to a user.
+            escalation = setTimeout(() => session.tty.kill("SIGKILL"), 1000);
+        }
         const timeout = new Promise(resolve => {
             deadline = setTimeout(() => {
                 console.warn("Timed out waiting for terminal shutdown");
                 resolve();
             }, 2000);
         });
-        for (const session of active) session.dispose();
-        await Promise.race([Promise.all(exits), timeout]);
+        session.dispose();
+        await Promise.race([exit, timeout]);
     } finally {
+        clearTimeout(escalation);
         clearTimeout(deadline);
-        for (const sub of subscriptions) sub.dispose();
+        subscription?.dispose();
         app.off("will-quit", deferQuit);
         if (quitRequested) app.quit();
     }
 }
-module.exports = { TerminalSession, cwdFor, closeTerminals };
+module.exports = { TerminalSession, cwdFor, closeTerminal };

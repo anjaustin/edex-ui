@@ -1,4 +1,7 @@
 class AudioManager {
+    dispose() {
+        for (const effect of Object.values(this)) effect.unload();
+    }
     constructor() {
         const {Howl, Howler} = require("howler");
 

@@ -2,12 +2,9 @@ class Clock {
     constructor(parentId) {
         if (!parentId) throw "Missing parameters";
 
-        // Load settings
-        this.twelveHours = (window.settings.clockHours === 12);
-
         // Create DOM
         this.parent = document.getElementById(parentId);
-        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_clock" class="${(this.twelveHours) ? "mod_clock_twelve" : ""}">
+        this.parent.insertAdjacentHTML("beforeend", `<div id="mod_clock">
             <h1 id="mod_clock_text"><span>?</span><span>?</span><span>:</span><span>?</span><span>?</span><span>:</span><span>?</span><span>?</span></h1>
         </div>`);
 
@@ -19,6 +16,8 @@ class Clock {
         }, 1000);
     }
     updateClock() {
+        this.twelveHours = window.settings.clockHours === 12;
+        document.getElementById("mod_clock").classList.toggle("mod_clock_twelve", this.twelveHours);
         let time = new Date();
         let array = [time.getHours(), time.getMinutes(), time.getSeconds()];
 

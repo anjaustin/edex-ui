@@ -1,10 +1,10 @@
 class FuzzyFinder {
     constructor() {
         this.disp = new Modal({
-            type: "custom", title: "Fuzzy cwd file search",
-            html: `<input type="search" id="fuzzyFinder" placeholder="Search file in cwd..." />
+            type: "custom", title: "Insert a path into the terminal",
+            html: `<input type="search" id="fuzzyFinder" placeholder="Search the displayed directory..." />
                 <ul id="fuzzyFinder-results"></ul>`,
-            buttons: [{label: "Select", action: () => this.submit()}]
+            buttons: [{label: "Insert path", action: () => this.submit()}]
         }, () => {
             delete window.activeFuzzyFinder;
         });

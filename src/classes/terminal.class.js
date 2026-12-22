@@ -1,9 +1,7 @@
 const { Terminal: XTerm } = require("@xterm/xterm");
 const { FitAddon } = require("@xterm/addon-fit");
-const { SerializeAddon } = require("@xterm/addon-serialize");
 const { WebglAddon } = require("@xterm/addon-webgl");
 const color = require("color").default;
-const terminalState = require("../terminal-state");
 
 function palette(theme) {
     const terminal = theme.terminal;
@@ -30,36 +28,30 @@ function palette(theme) {
 }
 
 class Terminal {
-    constructor({ id, slot }) {
-        this.id = id;
-        this.slot = slot;
-        this.oncwdchange = () => {};
+    appearance() {
         const style = window.theme.terminal;
-        const snapshot = window.profile.restore?.buffers?.[id];
-        const ligatures = style.fontFamily === "Fira Code";
-        const term = this.term = new XTerm({
-            cols: snapshot?.cols ?? 80, rows: snapshot?.rows ?? 24,
-            allowProposedApi: ligatures, // Required by xterm 6's character joiner.
+        return {
             cursorBlink: style.cursorBlink ?? true, cursorStyle: style.cursorStyle || "block",
             allowTransparency: style.allowTransparency || false, fontFamily: style.fontFamily || "Fira Mono",
             fontSize: style.fontSize || window.settings.termFontSize || 15, fontWeight: style.fontWeight || "normal",
             fontWeightBold: style.fontWeightBold || "bold", letterSpacing: style.letterSpacing || 0,
-            lineHeight: style.lineHeight || 1, scrollback: 1500, theme: palette(window.theme)
-        });
+            lineHeight: style.lineHeight || 1, theme: palette(window.theme)
+        };
+    }
+    applyTheme() {
+        this.term.options = this.appearance();
+        this.fit();
+    }
+    constructor(host) {
+        this.oncwdchange = () => {};
+        const term = this.term = new XTerm({allowProposedApi:true, scrollback:1500, ...this.appearance()});
         this.fitAddon = new FitAddon();
         term.loadAddon(this.fitAddon);
-        this.serializer = new SerializeAddon();
-        term.loadAddon(this.serializer);
-        if (snapshot) this.restored = new Promise(resolve => term.write(snapshot.text, resolve)).then(() => {
-            terminalState.apply(term, snapshot.state);
-            term.refresh(0, term.rows - 1);
-        });
-        else if (slot === 0) term.writeln(`\x1b[1mWelcome to eDEX-UI v${window.profile.version} - Electron v${window.profile.electron}\x1b[0m`);
-        term.open(document.getElementById(`terminal${slot}`));
-        if (ligatures) {
-            term.registerCharacterJoiner(text => Array.from(text.matchAll(/(?:===?|!==?|=>|->|<=|>=|::|&&|\|\|)/g),
-                match => [match.index, match.index + match[0].length]));
-        }
+        term.writeln(`\x1b[1mWelcome to eDEX-UI v${window.profile.version} - Electron v${window.profile.electron}\x1b[0m`);
+        term.open(host);
+        term.registerCharacterJoiner(text => term.options.fontFamily === "Fira Code" ?
+            Array.from(text.matchAll(/(?:===?|!==?|=>|->|<=|>=|::|&&|\|\|)/g),
+                match => [match.index, match.index + match[0].length]) : []);
         try {
             const webgl = new WebglAddon();
             webgl.onContextLoss(() => webgl.dispose());
@@ -69,8 +61,8 @@ class Terminal {
         }
         term.textarea?.setAttribute("inputmode", "none");
         term.onData(data => this.write(data));
-        term.onBinary(data => window.edex.input(id, data, true));
-        term.onResize(({cols, rows}) => window.edex.resize(id, cols, rows));
+        term.onBinary(data => window.edex.input(data, true));
+        term.onResize(({cols, rows}) => window.edex.resize(cols, rows));
         this.clipboard = {
             copy: () => {
                 if (!term.hasSelection()) return;
@@ -80,15 +72,9 @@ class Terminal {
             paste: async () => term.paste(await window.edex.paste())
         };
     }
-    async snapshot() {
-        // Wait for xterm to finish parsing the last chunk from the PTY.
-        await new Promise(resolve => this.term.write("", resolve));
-        return {cols: this.term.cols, rows: this.term.rows, text: this.serializer.serialize(),
-            state: terminalState.capture(this.term)};
-    }
     receive(type, value, receipt) {
         if (type === "data") {
-            this.term.write(value, receipt ? () => window.edex.parsed(this.id, receipt) : undefined);
+            this.term.write(value, receipt ? () => window.edex.parsed(receipt) : undefined);
             if (window.passwordMode !== "true" && (!this.lastSound || performance.now() - this.lastSound > 30)) {
                 window.audioManager.stdout.play();
                 this.lastSound = performance.now();
@@ -100,9 +86,9 @@ class Terminal {
         } else if (type === "cwd" || type === "fallback") {
             this.cwd = value;
             this.detached = type === "fallback";
-            this.resendCWD();
+            this.oncwdchange(this.cwd, this.detached);
         } else if (type === "process") this.onprocesschange?.(value);
-        else if (type === "exit") this.onclose?.();
+        else if (type === "exit") this.onclose?.(value);
     }
     fit() {
         // The focus theme offsets the screen inside the terminal. Reserve
@@ -118,8 +104,7 @@ class Terminal {
         }
         this.fitAddon.fit();
     }
-    resendCWD() { if (this.cwd) this.oncwdchange(this.cwd, this.detached); }
-    write(data) { window.edex.input(this.id, data); }
+    write(data) { window.edex.input(data); }
     writelr(data) { this.write(data + "\r"); }
 }
 module.exports = { Terminal };

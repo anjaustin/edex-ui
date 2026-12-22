@@ -12,6 +12,10 @@ section#keyboard[data-password-mode="true"] {
     cursor: none !important;
 }
 
+section#keyboard[data-password-mode="true"] * {
+    cursor: none !important;
+}
+
 div.keyboard_row {
     display: flex;
     flex-direction: row;
@@ -171,7 +175,7 @@ div.keyboard_row#row_2 > div.keyboard_enter {
     right: -1vh;
 }
 
-div.keyboard_row#row_2 > div.keyboard_enter:active, div.keyboard_row#row_2 > div.keyboard_enter.active {
+section#keyboard[data-password-mode="false"] div.keyboard_row#row_2 > div.keyboard_enter:is(:active,.active) {
     border-top: 0.3vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
 }
 
@@ -192,24 +196,24 @@ div.keyboard_row:last-child > div.keyboard_key:nth-last-child(-n+3) {
     bottom: 0.278vh;
 }
 
-section#keyboard[data-is-caps-lck-on="true"] div.keyboard_key[data-cmd="ESCAPED|-- CAPSLCK: ON"] {
+section#keyboard[data-password-mode="false"][data-is-caps-lck-on="true"] div.keyboard_key[data-cmd="ESCAPED|-- CAPSLCK: ON"] {
     background-color: rgb(var(--color_r), var(--color_g), var(--color_b));
     color: var(--color_black);
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty), section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) {
+section#keyboard[data-password-mode="false"]:is([data-is-shift-on="true"],[data-is-caps-lck-on="true"]) > div.keyboard_row > div.keyboard_key > h2:not(:empty) {
     position: relative;
     top: 0.278vh;
     font-size: 2.4vh;
     margin: 0vh 0.46vh;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2, section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 {
+section#keyboard[data-password-mode="false"]:is([data-is-shift-on="true"],[data-is-caps-lck-on="true"]) > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 {
     font-size: 1.85vh;
     opacity: 1;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) + h1, section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) + h1 {
+section#keyboard[data-password-mode="false"]:is([data-is-shift-on="true"],[data-is-caps-lck-on="true"]) > div.keyboard_row > div.keyboard_key > h2:not(:empty) + h1 {
     margin: 0vh;
     font-size: 1.67vh;
     position: absolute;
@@ -217,17 +221,17 @@ section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key 
     left: 0.278vh;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 + h1, section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 + h1 {
+section#keyboard[data-password-mode="false"]:is([data-is-shift-on="true"],[data-is-caps-lck-on="true"]) > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 + h1 {
     opacity: 0;
 }
 
 
-section#keyboard[data-is-fn-on="true"] div.keyboard_key[data-cmd="ESCAPED|-- FN: ON"] {
+section#keyboard[data-password-mode="false"][data-is-fn-on="true"] div.keyboard_key[data-cmd="ESCAPED|-- FN: ON"] {
     background-color: rgb(var(--color_r), var(--color_g), var(--color_b));
     color: var(--color_black);
 }
 
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) {
+section#keyboard[data-password-mode="false"][data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) {
     position: relative;
     top: 0.278vh;
     font-size: 2.4vh;
@@ -235,7 +239,9 @@ section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h
     opacity: 1;
 }
 
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3, section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2, section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2 + h1 {
+section#keyboard[data-password-mode="false"][data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3,
+section#keyboard[data-password-mode="false"][data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2,
+section#keyboard[data-password-mode="false"][data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2 + h1 {
     position: absolute;
     opacity: 0;
 }

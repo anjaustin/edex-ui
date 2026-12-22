@@ -4,8 +4,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { Profile } = require("./profile");
-const { Files } = require("./files");
-const { TerminalSession, closeTerminals } = require("./terminal-session");
+const { Files, normalizeMounts } = require("./files");
+const { TerminalSession, closeTerminal } = require("./terminal-session");
 const { Monitor } = require("./monitor");
 const { Network } = require("./network");
 
@@ -50,18 +50,17 @@ async function start({ show = true, env, webgl = true } = {}) {
     const executable = await require("which")(settings.shell);
     if (!(await fs.stat(settings.cwd)).isDirectory()) throw Error(`Invalid working directory: ${settings.cwd}`);
     const initialCwd = await fs.realpath(settings.cwd);
-    const loginEnv = env || await require("shell-env").shellEnv(executable).catch(() => process.env);
     const options = {
-        shell: executable,
-        args: settings.shellArgs.length ? settings.shellArgs : process.platform === "win32" ? [] : ["--login"],
-        env: { ...loginEnv, TERM: "xterm-256color", COLORTERM: "truecolor",
+        shell: executable, cwd: initialCwd, args: settings.shellArgs,
+        env: { ...(env || process.env), TERM: "xterm-256color", COLORTERM: "truecolor",
             TERM_PROGRAM: "eDEX-UI", TERM_PROGRAM_VERSION: app.getVersion(), ...settings.env }
     };
     // Under Rosetta, the first batch of macOS samples can take over a minute.
     const monitor = app.runningUnderARM64Translation ?
         new Monitor(undefined, 60000, process.platform === "darwin" ? 120000 : 0) : new Monitor();
     const network = new Network(profile);
-    const sessions = new Map();
+    let terminal, lastCwd, terminalRequested = false;
+    let closing = false, restarting = false, saving = false;
     const display = screen.getAllDisplays()[settings.monitor] || screen.getPrimaryDisplay();
     const win = new BrowserWindow({
         title: "eDEX-UI", ...display.bounds, show: false, backgroundColor: "#000000",
@@ -78,8 +77,7 @@ async function start({ show = true, env, webgl = true } = {}) {
     const send = (channel, ...args) => {
         if (!contents.isDestroyed() && contents.getURL() === ui) contents.send(channel, ...args);
     };
-    // Electron's default reload bypasses the terminal snapshot. Leave Ctrl+R,
-    // Ctrl+C, etc. with the shell, and retain native Mac editing commands.
+    // Refresh the profile in the live document. Leave Ctrl+R and Ctrl+C with the shell.
     Menu.setApplicationMenu(process.platform === "darwin" ? Menu.buildFromTemplate([
         {role: "appMenu"}, {role: "editMenu"},
         {label: "View", submenu: [
@@ -91,79 +89,65 @@ async function start({ show = true, env, webgl = true } = {}) {
     serve(files);
     contents.setWindowOpenHandler(() => ({action: "deny"}));
     contents.on("will-navigate", event => event.preventDefault());
-    let pendingReload, restore, restarting = false;
     contents.on("will-prevent-unload", event => {
+        restarting = false;
+        if (saving) return;
         const answer = dialog.showMessageBoxSync(win, {
-            type: "warning", message: "Discard unsaved file edits?", buttons: ["Keep editing", "Discard"],
+            type: "warning", message: "Discard unsaved changes?", buttons: ["Keep editing", "Discard"],
             defaultId: 0, cancelId: 0
         });
         if (answer === 1) return event.preventDefault();
-        restarting = false;
-        pendingReload?.resolve(false);
-        pendingReload = undefined;
     });
     const allow = (web, permission) => permission === "fullscreen" && web === contents && web.getURL() === ui;
     session.defaultSession.setPermissionRequestHandler((web, permission, callback) => callback(allow(web, permission)));
     session.defaultSession.setPermissionCheckHandler(allow);
-    const detach = () => {
-        for (const terminal of sessions.values()) terminal.detach();
-        files.reset();
-    };
-    contents.on("did-start-navigation", event => {
-        if (!event.isMainFrame || event.isSameDocument) return;
-        // Only commit the snapshot and theme after beforeunload has allowed
-        // navigation. A cancelled reload keeps the old editor handles alive.
-        if (pendingReload) {
-            restore = pendingReload.state;
-            pendingReload.resolve(true);
-            pendingReload = undefined;
-        }
-        detach();
-    });
-    contents.on("render-process-gone", detach);
-    const trusted = event => !contents.isDestroyed() && event.sender === contents &&
+    const trusted = event => !closing && !contents.isDestroyed() && event.sender === contents &&
         event.senderFrame === contents.mainFrame && event.senderFrame.url === ui;
     const handle = (name, action) => ipcMain.handle(name, (event, ...args) => {
         if (!trusted(event)) throw Error("Unexpected frame");
         return action(...args);
     });
-    const sessionFor = id => Array.from(sessions.values()).find(s => s.id === id);
-    let closing = false;
-    function spawn(slot, parent) {
-        if (!Number.isInteger(slot) || slot < 0 || slot > 4 || closing) throw Error("Invalid terminal slot");
-        if (sessions.has(slot)) return sessions.get(slot).describe();
-        const cwd = sessionFor(parent)?.cwd || initialCwd;
-        const terminal = new TerminalSession(slot, {...options, cwd}, ended => {
-            sessions.delete(ended.slot);
-            if (!closing && !sessions.size) win.close();
-        });
-        sessions.set(slot, terminal);
-        return terminal.describe();
-    }
     const shutdown = () => {
         if (closing) return;
         closing = true;
-        detach();
+        files.reset();
         monitor.stop();
-        closeTerminals(app, sessions.values()).catch(error => console.error(error));
+        closeTerminal(app, terminal).catch(error => console.error(error));
         if (restarting) app.relaunch();
     };
     win.once("closed", shutdown);
-    handle("spawn", spawn);
-    handle("attach", id => {
-        const terminal = sessionFor(id);
-        if (!terminal) return false;
-        terminal.attach((type, data, receipt) => send("output", id, type, data, receipt));
-        return true;
+    // A native PTY belongs to exactly one document. Never leave a shell
+    // available to a replacement frame, including after a renderer crash.
+    const retire = () => {
+        shutdown();
+        if (!win.isDestroyed()) win.destroy();
+    };
+    contents.on("render-process-gone", retire);
+    let initialized = false;
+    contents.on("did-start-navigation", event => {
+        if (initialized && event.isMainFrame && !event.isSameDocument) retire();
     });
-    ipcMain.on("parsed", (event, id, receipt) => {
-        if (trusted(event)) sessionFor(id)?.acknowledge(receipt);
+    handle("terminal-ready", (cols, rows) => {
+        if (!initialized || terminalRequested || ![cols, rows].every(n => Number.isInteger(n) && n > 0 && n <= 4096)) {
+            throw Error("Terminal unavailable");
+        }
+        terminalRequested = true;
+        terminal = new TerminalSession({...options, cols, rows}, (...args) => send("output", ...args), event => {
+            // A dirty editor can keep the window open after the shell exits.
+            // Retain the last directory, release the entire terminal session.
+            lastCwd = terminal.cwd;
+            terminal = undefined;
+            if (!closing && event?.exitCode === 0 && !event.signal) win.close();
+        });
     });
-    ipcMain.on("input", (event, id, data, binary) => {
-        if (trusted(event)) sessionFor(id)?.write(data, binary === true);
+    ipcMain.on("parsed", (event, receipt) => {
+        if (trusted(event)) terminal?.acknowledge(receipt);
     });
-    ipcMain.on("resize", (event, id, cols, rows) => {
-        if (trusted(event)) sessionFor(id)?.resize(cols, rows);
+    ipcMain.on("input", (event, data, binary) => {
+        if (trusted(event)) terminal?.write(data, binary === true);
+    });
+    ipcMain.on("resize", (event, cols, rows) => {
+        if (trusted(event)) terminal?.resize(cols, rows);
     });
     handle("copy", text => { if (win.isFocused() && typeof text === "string") clipboard.writeText(text); });
     handle("paste", () => win.isFocused() ? clipboard.readText() : "");
@@ -175,13 +159,16 @@ async function start({ show = true, env, webgl = true } = {}) {
             if (closing || contents.isDestroyed()) return;
             throw error;
         }
+        if (method === "blockDevices" || method === "fsSize") data = normalizeMounts(data);
         if (method === "blockDevices") files.mounts = new Set(data.map(d => d.mount).filter(Boolean));
         return data;
     });
     handle("network", (kind, addr) => network.check(kind, addr));
     handle("lookup", ips => network.lookup(ips));
-    handle("list", async (dir, id) => ({
-        entries: await files.list(dir, Array.from(sessions.values()), id), parent: path.dirname(dir)
+    handle("list", async dir => ({
+        // The initial directory event can reach the view after a one-shot
+        // command has exited. Its last directory stays valid until shutdown.
+        entries: await files.list(dir, terminal?.cwd ?? lastCwd), parent: path.dirname(dir)
     }));
     handle("open", file => files.open(file));
     handle("save", (id, text) => files.save(id, text));
@@ -199,19 +186,17 @@ async function start({ show = true, env, webgl = true } = {}) {
         if (error) throw Error(error);
         win.minimize();
     });
-    let override = {};
-    handle("appearance", (key, value) => {
-        if (key !== "keyboard" || typeof value !== "string" || !Object.hasOwn(profile.layouts, value)) {
-            throw Error("Unknown keyboard");
+    handle("settings", async (data, revision) => {
+        if (saving || !Number.isSafeInteger(revision)) throw Error("Settings unavailable");
+        saving = true;
+        try {
+            const value = await profile.save(data, revision);
+            return {settings:value, revision:profile.revision};
+        } finally {
+            saving = false;
         }
-        override.keyboard = value;
     });
-    handle("settings", async data => {
-        const value = await profile.save(data);
-        override = {};
-        return value;
-    });
-    handle("action", async (action, state) => {
+    handle("action", async action => {
         switch (action) {
             case "fullscreen":
                 if (!settings.allowWindowed) return;
@@ -220,60 +205,44 @@ async function start({ show = true, env, webgl = true } = {}) {
                 await profile.saveWindowState();
                 return;
             case "debug": contents.toggleDevTools(); return;
-            case "restart": restarting = true; win.close(); return;
+            case "restart":
+                if (saving) throw Error("Wait for settings to finish saving.");
+                restarting = true; win.close(); return;
             case "release":
                 if (network.release && profile.settings.onlineServices) await shell.openExternal(network.release);
                 return;
-            case "pauseOutput":
-                for (const terminal of sessions.values()) terminal.detach();
-                return;
-            case "reload": {
-                if (pendingReload) throw Error("Reload already in progress");
-                if (state.theme !== undefined && (typeof state.theme !== "string" || !Object.hasOwn(profile.themes,state.theme))) {
-                    throw Error("Unknown theme");
-                }
-                const {promise, resolve} = Promise.withResolvers();
-                pendingReload = {state, resolve};
-                try { contents.reload(); }
-                catch (error) { pendingReload = undefined; throw error; }
-                return promise;
-            }
             case "quit": win.close(); return;
             default: throw Error("Unknown action");
         }
     });
-    let first = true;
+    const configuration = () => ({
+        settings:profile.settings, revision:profile.revision, layouts:profile.layouts, themes:profile.themes,
+        shortcuts:profile.shortcuts, warnings:profile.warnings.splice(0), monitors:screen.getAllDisplays().length
+    });
+    handle("refresh", async () => {
+        if (saving) throw Error("Wait for settings to finish saving.");
+        await profile.load();
+        return configuration();
+    });
     handle("init", async () => {
-        if (!first) await profile.load();
-        if (restore?.theme) override.theme = restore.theme;
-        for (const [key, name] of Object.entries(override)) {
-            if (!Object.hasOwn(key === "theme" ? profile.themes : profile.layouts, name)) delete override[key];
-        }
-        const data = {
+        if (initialized) throw Error("Already initialized");
+        initialized = true;
+        return {
             version: app.getVersion(), electron: process.versions.electron, uptime: os.uptime(),
             geoAvailable: Boolean(await network.database),
             archLinux: process.platform === "linux" && require("node:fs").existsSync("/etc/arch-release"),
-            username: os.userInfo().username, platform: process.platform, settings: {...profile.settings, ...override},
-            layouts: profile.layouts, themes: profile.themes, shortcuts: profile.shortcuts,
-            config: profile.config, shortcutsFile: profile.shortcutsFile, warnings: profile.warnings.splice(0),
+            username: os.userInfo().username, platform: process.platform, ...configuration(),
+            config: profile.config, shortcutsFile: profile.shortcutsFile,
             displayFrequency: win.isDestroyed() ? 0 : screen.getDisplayMatching(win.getBounds()).displayFrequency,
-            monitors: screen.getAllDisplays().length, sessions: Array.from(sessions.values(), s => s.describe()),
-            nointro: !first || process.argv.includes("--nointro"), nocursor: process.argv.includes("--nocursor"),
-            restore, shell: executable
+            nointro: process.argv.includes("--nointro"), nocursor: process.argv.includes("--nocursor"), shell: executable
         };
-        restore = undefined;
-        first = false;
-        return data;
     });
-    spawn(0);
     try {
         await win.loadURL(ui);
     } catch (error) {
-        // A one-shot shell may finish and close the window before Chromium
-        // commits the page. A load failure in a live window still matters.
-        if (sessions.size && !closing) throw error;
+        if (!closing) { retire(); throw error; }
     }
-    if (show && sessions.size && !win.isDestroyed()) win.show();
+    if (show && !win.isDestroyed()) win.show();
     return win;
 }
 

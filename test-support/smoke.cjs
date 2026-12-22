@@ -13,13 +13,29 @@ const archive = process.env.EDEX_TEST_ARCHIVE && path.resolve(process.env.EDEX_T
 if (archive) console.log("Testing packaged application:", archive);
 const {start} = require(archive ? path.join(archive, "src/_boot.js") : "../src/_boot");
 const windows = process.platform === "win32";
-const shell = windows ? "powershell.exe" : "/bin/bash";
-const shellArgs = windows ? ["-NoLogo", "-NoProfile"] : ["--noprofile", "--norc", "-i"];
+const dash = process.argv.includes("--dash");
+const shell = dash ? "/bin/dash" : windows ? "powershell.exe" : "/bin/bash";
+const shellArgs = dash ? [] : windows ? ["-NoLogo", "-NoProfile"] : ["--noprofile", "--norc", "-i"];
+const native = require(archive ? path.join(archive, "node_modules/node-pty") : "node-pty");
+const spawn = native.spawn;
+let startedShells = 0, liveShells = 0;
+const exited = Promise.withResolvers();
+native.spawn = (file,args,opts) => {
+    assert.equal(++startedShells,1);
+    assert.deepEqual(args,shellArgs);
+    assert.ok(opts.cols > 0 && opts.rows > 0);
+    const tty = spawn(file,args,opts);
+    liveShells++;
+    tty.onExit(event => { liveShells--; exited.resolve(event); });
+    return tty;
+};
 const immediateExit = process.argv.includes("--immediate-exit");
-if (immediateExit) {
+const failedExit = process.argv.includes("--failed-exit");
+if (immediateExit || failedExit) {
+    const status = failedExit ? 23 : 0;
     shellArgs.splice(0, shellArgs.length, ...(windows ?
-        ["-NoProfile", "-Command", "'done' | Set-Content completed; exit 0"] :
-        ["--noprofile", "--norc", "-c", "printf done > completed; exit 0"]));
+        ["-NoProfile", "-Command", `'done' | Set-Content completed; exit ${status}`] :
+        ["--noprofile", "--norc", "-c", `printf done > completed; exit ${status}`]));
 }
 fs.mkdirSync(cwd);
 const write = (name, data) => fs.writeFileSync(path.join(cwd, name), data);
@@ -58,6 +74,10 @@ const timing = phase => {
 const outbound = [];
 app.on("web-contents-created", (_, contents) => {
     timing("Web contents created");
+    contents.once("dom-ready", () => {
+        assert.equal(startedShells,0,"shell started before the document was ready");
+        console.log("PTYs at DOM ready:", liveShells);
+    });
     for (const event of ["dom-ready", "did-start-navigation", "will-prevent-unload", "did-finish-load", "render-process-gone", "unresponsive"]) {
         contents.on(event, () => timing(event));
     }
@@ -119,7 +139,16 @@ async function run() {
         });
     };
     timing("Start complete");
-    await wait("window.term?.[0]?.cwd && window.fsDisp?.cwd.length === 2");
+    if (failedExit) {
+        assert.equal((await exited.promise).exitCode,23);
+        await wait(`document.getElementById("terminal")?.textContent.includes("status 23")`);
+        assert.deepEqual(await js(`[window.term,document.querySelectorAll(".xterm,.xterm-helper-textarea").length]`),[null,0]);
+        assert.match(await js(`edex.terminalReady(80,24).catch(e => e.message)`),/Terminal unavailable/);
+        assert.deepEqual([startedShells,liveShells],[1,0]);
+        console.log("Nonzero shell exit displayed status 23, disposed xterm and rejected a second start");
+        return;
+    }
+    await wait("window.term?.cwd && window.fsDisp?.cwd.length === 2");
     console.log(`Electron ${process.versions.electron} ${process.platform}/${process.arch}${app.runningUnderARM64Translation ? " translated" : ""}: ready in ${Math.round(performance.now() - before)} ms`);
     assert.deepEqual(await js(`[typeof require,typeof process,typeof window.edex,window.isSecureContext]`),
         ["undefined","undefined","object",true]);
@@ -130,48 +159,72 @@ async function run() {
     assert.equal(await js("document.querySelectorAll('#keyboard .keyboard_key').length"), 65);
     assert.equal(await js("document.querySelectorAll('link[rel=stylesheet]:not([disabled])').length === [...document.querySelectorAll('link[rel=stylesheet]')].filter(l => l.sheet).length"), true);
     assert.equal(await js("[...document.fonts].filter(f => f.status !== 'loaded').length"), 0);
-    assert.equal(await js(`document.querySelectorAll("#main_shell_tabs [role=button][tabindex='0']").length`),5);
     assert.ok(await js(`document.querySelectorAll("#fs_disp_container [role=button][tabindex='0']").length`));
-    await js("Promise.all([focusShellTab(1),focusShellTab(2)])");
-    const ids = await js("Object.values(term).map(t => t.id)");
-    assert.equal(new Set(ids).size, 3);
-    assert.equal(await js("currentTerm"), 2);
-    for (const [slot,key] of [[0,"Enter"],[2," "]]) {
-        await js(`(() => {
-            const tab = document.querySelector("#shell_tab${slot}");
-            tab.focus();
-            tab.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key)},bubbles:true,cancelable:true}));
-        })()`);
-        assert.equal(await js("currentTerm"),slot);
-        assert.equal(await js(`document.querySelector("#shell_tab${slot}").getAttribute("aria-pressed")`),"true");
+    await js("window.firstView = term.term; void 0");
+    async function checkShell() {
+        assert.deepEqual([startedShells,liveShells],[1,1]);
+        const counts = await js(`[document.querySelectorAll("#main_shell pre").length,
+            document.querySelectorAll(".xterm").length,document.querySelectorAll(".xterm-helper-textarea").length,
+            document.querySelectorAll("#main_shell_tabs,[id^=shell_tab]").length,firstView === term.term,
+            term.term.element.checkVisibility({opacityProperty:true,visibilityProperty:true}),
+            typeof edex.spawn,typeof edex.attach,typeof window.focusShellTab]`);
+        assert.deepEqual(counts,[1,1,1,0,true,true,"undefined","undefined","undefined"]);
+    }
+    await checkShell();
+    console.log("Mounted: one native PTY, one visible xterm, one textarea, zero tabs");
+    if (process.argv.includes("--crash") || process.argv.includes("--replace-document")) {
+        app.once("window-all-closed", () => {});
+        if (process.argv.includes("--crash")) wc.forcefullyCrashRenderer();
+        else wc.reload();
+        await exited.promise;
+        assert.equal(win.isDestroyed(),true);
+        assert.equal(liveShells,0);
+        console.log("Document teardown destroyed the window and reaped the native PTY");
+        return;
     }
     const fits = await js(`(() => {
-        const pre = document.querySelector("#terminal2");
+        const pre = document.querySelector("#terminal");
         const screen = pre.querySelector(".xterm-screen");
         return [screen.clientWidth, screen.clientHeight, pre.clientWidth, pre.clientHeight];
     })()`);
     assert.ok(fits[0] && fits[1] && fits[0] <= fits[2] && fits[1] <= fits[3], `Terminal does not fit: ${fits}`);
-    const screen = i => `Array.from({length:term[${i}].term.buffer.active.length},(_,n) =>
-        term[${i}].term.buffer.active.getLine(n).translateToString(true)).join("\\n")`;
+    const screen = `Array.from({length:term.term.buffer.active.length},(_,n) =>
+        term.term.buffer.active.getLine(n).translateToString(true)).join("\\n")`;
     const marker = windows ? `Write-Output ('IPC-' + $env:EDEX_SMOKE)` : `printf 'IPC-%s\\n' "$EDEX_SMOKE"`;
+    if (process.argv.includes("--ignore-hup")) {
+        await js(`term.writelr("trap '' HUP; printf 'TRAP-%s\\\\n' READY; read -r answer")`);
+        await wait(`${screen}.includes("TRAP-READY")`);
+        app.once("window-all-closed", () => {});
+        win.destroy();
+        const exit = await exited.promise;
+        assert.equal(exit.signal,9);
+        console.log("Shell ignoring HUP was reaped after window destruction:",exit);
+        return;
+    }
+    if (process.argv.includes("--audit")) {
+        wc.setBackgroundThrottling(false);
+        await require("./ui-regressions.cjs")({wc,js,wait,screen,cwd,root,checkShell});
+        return;
+    }
+    if (dash) {
+        await js(`term.writelr(${JSON.stringify(marker)})`);
+        await wait(`${screen}.includes("IPC-ready")`);
+        console.log("Dash with explicit [] responded to a native PTY round trip");
+        return;
+    }
     if (!windows) {
         const burst = `head -c 2097152 /dev/zero | tr '\\000' x; printf '\\nFLOW-%s\\n' "$EDEX_SMOKE"`;
-        await js(`term[0].writelr(${JSON.stringify(burst)})`);
-        await wait(`${screen(0)}.includes("FLOW-ready")`);
-        assert.equal(await js(`${screen(2)}.includes("FLOW-ready")`), false);
-        console.log("Background shell produced 2 MiB and its final marker reached xterm");
+        await js(`term.writelr(${JSON.stringify(burst)})`);
+        await wait(`${screen}.includes("FLOW-ready")`);
+        console.log("Native PTY produced 2 MiB and the final marker reached xterm");
     }
-    await js(`term[2].writelr(${JSON.stringify(marker)})`);
-    await wait(`${screen(2)}.includes("IPC-ready")`);
+    await js(`term.writelr(${JSON.stringify(marker)})`);
+    await wait(`${screen}.includes("IPC-ready")`);
     if (!windows) {
-        await js(`term[2].writelr("printf 'ROW-%04d\\\\n' {1..128}")`);
-        await wait(`${screen(2)}.includes("ROW-0128")`);
+        await js(`term.writelr("printf 'ROW-%04d\\\\n' {1..128}")`);
+        await wait(`${screen}.includes("ROW-0128")`);
     }
-    assert.equal(await js(`${screen(1)}.includes("IPC-ready")`), false);
-    await js("term[1].writelr('exit')");
-    await wait("!term[1]");
-    assert.equal(await js("currentTerm"), 2);
-    console.log("Native PTY input, output isolation and background exit passed");
+    console.log("Native PTY input and output passed");
     await js(`(async () => {
         for (const row of fsDisp.cwd) await fsDisp.openFile(row);
         const editors = document.querySelectorAll(".modal_popup textarea");
@@ -192,63 +245,74 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(cwd, "B.txt"), "utf8"), "\r\n&amp; original B\r\nedited\r\n");
     if (process.argv.includes("--cancel-reload")) {
         assert.equal(await js("keyboard.togglePasswordMode()"),"true");
-        // Model an edit arriving after the terminal snapshot but before
-        // navigation commits. Exercise Electron's native "Keep editing" path.
+        // Exercise native cancellation of a close during a pending edit.
         const prompt = dialog.showMessageBoxSync;
-        const reload = wc.reload;
         let options;
         dialog.showMessageBoxSync = (_win, config) => { options = config; return 0; };
         try {
-            const decision = new Promise((resolve,reject) => {
-                wc.once("will-prevent-unload", () => resolve("cancelled"));
-                wc.once("did-finish-load", () => resolve("reloaded"));
-                wc.reload = () => {
-                    wc.executeJavaScript(`(() => {
-                        const field = document.querySelector(".modal_popup textarea");
-                        field.value = "late edit";
-                        field.dispatchEvent(new Event("input"));
-                        return fsDisp.dirty.size;
-                    })()`,true).then(count => {
-                        assert.equal(count,1);
-                        reload.call(wc);
-                    }).catch(reject);
-                };
-            });
-            await js(`void themeChanger("nord")`);
-            assert.equal(await decision,"cancelled");
+            const decision = new Promise(resolve => wc.once("will-prevent-unload",resolve));
+            await wc.executeJavaScript(`(() => {
+                const field = document.querySelector(".modal_popup textarea");
+                field.value = "late edit";
+                field.dispatchEvent(new Event("input"));
+            })()`,true);
+            win.close();
+            await decision;
             assert.equal(options.buttons[0],"Keep editing");
         } finally {
             dialog.showMessageBoxSync = prompt;
-            wc.reload = reload;
         }
         assert.equal(await js("document.querySelector('.modal_popup textarea').value"),"late edit");
         assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
         await js(`document.querySelector(".modal_popup textarea").parentElement.querySelector("button").click()`);
         await wait("!fsDisp.dirty.size");
         assert.equal(fs.readFileSync(path.join(cwd,"A.txt"),"utf8"),"late edit");
-        await js(`term[2].writelr(${JSON.stringify(marker.replace("IPC-","CANCEL-"))})`);
-        await wait(`${screen(2)}.includes("CANCEL-ready")`);
-        const loaded = new Promise(resolve => wc.once("did-finish-load",resolve));
-        await js("void reloadUI()");
-        await loaded;
-        await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length === 2");
+        await js(`term.writelr(${JSON.stringify(marker.replace("IPC-","CANCEL-"))})`);
+        await wait(`${screen}.includes("CANCEL-ready")`);
+        await js("reloadUI()");
+        await checkShell();
         assert.equal(await js("settings.theme"),"tron");
         assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
         assert.equal(await js("keyboard.togglePasswordMode()"),"false");
-        await wait(`${screen(2)}.includes("CANCEL-ready")`);
-        console.log("Cancelled reload preserved the editor, resumed terminal output and allowed a clean retry with the original theme");
+        await wait(`${screen}.includes("CANCEL-ready")`);
+        console.log("Cancelled close preserved the editor, password mode and live output across refresh");
     }
     await js("Object.values(modals).forEach(m => m.close())");
     const folder = "test with ' and $";
     fs.mkdirSync(path.join(cwd, folder));
+    if (!windows) fs.symlinkSync(folder, path.join(cwd,"linked folder"));
     write(`${folder}/inside.txt`, "inside");
     await wait(`fsDisp.cwd.some(row => row.name === ${JSON.stringify(folder)})`);
+    if (!windows) {
+        const prompt = String.raw`printf 'READ-%s\n' READY; IFS= read -r answer; printf 'ANSWER-%s\n' "$answer"`;
+        await js(`term.writelr(${JSON.stringify(prompt)})`);
+        await wait(`${screen}.includes("READ-READY")`);
+    }
     await js(`fsDisp.activate(fsDisp.cwd.find(row => row.name === ${JSON.stringify(folder)}), {})`);
     await wait(`fsDisp.cwd.length === 1 && fsDisp.cwd[0].name === "inside.txt"`);
     assert.equal(await js("fsDisp.dirpath"), path.join(cwd,folder));
     await js(`fsDisp.activate(fsDisp.rows.find(row => row.type === "up"), {})`);
     await wait(`fsDisp.dirpath === ${JSON.stringify(cwd)} && !fsDisp.loading`);
-    console.log(windows ? "Detached directory navigation passed" : "Watcher and shell navigation with a quoted path passed");
+    if (!windows) {
+        await js(`document.querySelector(".fs_disp_symlink").click()`);
+        assert.match(await js(`document.querySelector(".warning.focus")?.textContent || ""`),/Shift\+click/);
+        await js(`Modal.active.close()`);
+        await js("term.writelr('explicit-input')");
+        await wait(`${screen}.includes("ANSWER-explicit-input")`);
+        assert.equal(await js("term.cwd"),cwd);
+        console.log("Only explicit input reached the waiting foreground reader during directory, parent and symlink clicks");
+    } else {
+        const drive = path.parse(cwd).root;
+        await js("fsDisp.readDevices()");
+        const mounts = await js("fsDisp.rows.map(row=>row.path)");
+        assert.ok(mounts.includes(drive), JSON.stringify(mounts));
+        await js(`fsDisp.activate(fsDisp.rows.find(row=>row.path===${JSON.stringify(drive)}),{})`);
+        assert.equal(await js("fsDisp.dirpath"),drive);
+        assert.equal(await js("fsDisp.failed"),false);
+        await js(`fsDisp.readFS(${JSON.stringify(cwd)})`);
+        assert.equal(await js("fsDisp.dirpath"),cwd);
+        console.log("Disks opened the absolute drive root and returned to the shell directory");
+    }
     const audio = fs.readFileSync(path.resolve("src/assets/audio/theme.wav"));
     write("sound #1.wav",audio);
     write("icon #1.png",fs.readFileSync(path.resolve("media/linuxIcons/32x32.png")));
@@ -437,45 +501,43 @@ async function run() {
     await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
     await js("fsDisp.toggleListview(); fsDisp.filesContainer.scrollTop = fsDisp.filesContainer.scrollHeight");
     await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
+    await js(`fsDisp.readFS(${JSON.stringify(cwd)})`);
     // Keep a real program waiting for input on the alternate screen across
     // a theme change. Check both buffers, including the original scrollback.
-    const alternate = `term[2].term.buffer.active.type === "alternate" && ${screen(2)}.includes("ALT-ready")`;
+    const alternate = `term.term.buffer.active.type === "alternate" && ${screen}.includes("ALT-ready")`;
     if (!windows) {
         const command = String.raw`stty -echo -icanon; printf '\033[?1049h\033[2J\033[?25l\033[3;8r\033[3;1HALT-%s\033[8;1HBOTTOM\033[3' "$EDEX_SMOKE"; IFS= read -r answer; printf '1mRED\033[0m\r\nAFTER\033[6n'; IFS= read -r -t 10 -d R row; printf '%sR' "$row" > position; IFS= read -r done; printf '\033[?1049l\033[?25hKEYS-%s\n' "$answer"; stty sane`;
-        await js(`term[2].writelr(${JSON.stringify(command)})`);
-        await wait(`${alternate} && ${screen(2)}.includes("BOTTOM")`);
+        await js(`term.writelr(${JSON.stringify(command)})`);
+        await wait(`${alternate} && ${screen}.includes("BOTTOM")`);
     }
     await js("keyboard.togglePasswordMode()");
-    const load = new Promise(resolve => wc.once("did-finish-load", resolve));
-    await js(`void themeChanger(Object.keys(profile.themes).find(t => t !== settings.theme))`);
-    await load;
-    await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length");
-    assert.deepEqual(await js("Object.values(term).map(t => t.id)"), [ids[0], ids[2]]);
-    assert.equal(await js("currentTerm"), 2);
+    await js('themeChanger("nord")');
+    assert.equal(await js("settings.theme"),"nord");
+    await checkShell();
     assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
     await js("keyboard.togglePasswordMode()");
     if (!windows) {
         await wait(alternate);
-        assert.equal(await js("term[2].term._core.coreService.isCursorHidden"),true);
+        assert.equal(await js("term.term._core.coreService.isCursorHidden"),true);
         await js(`for (const key of [document.querySelector('#keyboard [data-cmd="o"]'),
                     document.querySelector('#keyboard [data-cmd="k"]'), document.querySelector(".keyboard_enter")]) {
             key.dispatchEvent(new MouseEvent("mousedown", {bubbles:true, cancelable:true}));
             key.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
         }`);
-        await wait(`${screen(2)}.includes("BOTTOMRED") && ${screen(2)}.includes("AFTER") &&
+        await wait(`${screen}.includes("BOTTOMRED") && ${screen}.includes("AFTER") &&
             fsDisp.cwd.some(row => row.name === "position" && row.size > 0)`);
         assert.equal(fs.readFileSync(path.join(cwd,"position"),"utf8"),"\x1b[8;6R");
-        await js(`term[2].writelr("finish")`);
-        await wait(`term[2].term.buffer.active.type === "normal" && ${screen(2)}.includes("KEYS-ok")`);
-        console.log("Alternate screen restored and on-screen keyboard input returned to the waiting shell");
-        await wait(`${screen(0)}.includes("FLOW-ready")`);
-        assert.deepEqual(await js(`${screen(2)}.match(/ROW-\\d{4}/g)`),
+        await js(`term.writelr("finish")`);
+        await wait(`term.term.buffer.active.type === "normal" && ${screen}.includes("KEYS-ok")`);
+        console.log("Live alternate screen retained split SGR; on-screen input reached the waiting shell");
+        await wait(`${screen}.includes("FLOW-ready")`);
+        assert.deepEqual(await js(`${screen}.match(/ROW-\\d{4}/g)`),
             Array.from({length:128}, (_,n) => `ROW-${String(n+1).padStart(4,"0")}`));
     }
-    await wait(`${screen(2)}.includes("IPC-ready")`);
-    await js(`term[2].writelr(${JSON.stringify(marker.replace('IPC-', 'RELOAD-'))})`);
-    await wait(`${screen(2)}.includes("RELOAD-ready")`);
-    console.log("Theme reload retained sessions, active tab and terminal contents");
+    await wait(`${screen}.includes("IPC-ready")`);
+    await js(`term.writelr(${JSON.stringify(marker.replace('IPC-', 'RELOAD-'))})`);
+    await wait(`${screen}.includes("RELOAD-ready")`);
+    console.log("Theme change retained the original terminal, input route and scrollback");
     if (process.argv.includes("--themes")) {
         wc.setBackgroundThrottling(false);
         win.setAspectRatio(0);
@@ -495,7 +557,7 @@ async function run() {
                 getComputedStyle(document.querySelector("#keyboard")).opacity === "1"`);
             const misses = await js(`(() => {
                 const panel = document.querySelector("#main_shell_innercontainer").getBoundingClientRect();
-                const view = document.querySelector("pre.active .xterm-screen").getBoundingClientRect();
+                const view = document.querySelector("#terminal .xterm-screen").getBoundingClientRect();
                 const errors = [];
                 if (view.top < panel.top || view.bottom > panel.bottom || view.left < panel.left || view.right > panel.right)
                     errors.push("terminal overflow");
@@ -510,17 +572,14 @@ async function run() {
         };
         const themes = await js("Object.keys(profile.themes).filter(name => name !== 'tron').concat('tron')");
         for (const name of themes) {
-            const loaded = new Promise(resolve => wc.once("did-finish-load", resolve));
-            await js(`void themeChanger(${JSON.stringify(name)})`);
-            await loaded;
-            await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length && window.mods?.netstat");
+            await js(`themeChanger(${JSON.stringify(name)})`);
+            await checkShell();
             assert.equal(await js("settings.theme"),name);
-            assert.equal(await js("currentTerm"),2);
-            assert.equal(await js(`term[2].term.options.fontFamily === theme.terminal.fontFamily &&
-                term[2].term.options.theme.foreground === theme.terminal.foreground &&
-                document.querySelector("#terminal2 .xterm-screen")?.clientHeight > 0 &&
+            assert.equal(await js(`term.term.options.fontFamily === theme.terminal.fontFamily &&
+                term.term.options.theme.foreground === theme.terminal.foreground &&
+                document.querySelector("#terminal .xterm-screen")?.clientHeight > 0 &&
                 [...document.fonts].every(face => face.status === "loaded")`),true,name);
-            await wait(`${screen(2)}.includes("RELOAD-ready")`);
+            await wait(`${screen}.includes("RELOAD-ready")`);
             if (name === "tron-fulltype") assert.equal(await js("fsDisp.filesContainer.childElementCount"),0);
             await checkBounds(1280,720);
             if (name === "tron-typeleft") {
@@ -591,16 +650,23 @@ async function run() {
         }
         console.log("Window close kept the pending edit, then discarded it only on explicit confirmation");
     }
-    assert.deepEqual(outbound, []);
-    assert.deepEqual(errors, []);
-    console.log("PASS: no renderer errors or outbound web requests");
 }
 
-function finish(code) {
-    if (code === 0) fs.writeFileSync(path.join(root, "smoke-complete"), "ok", {flag: "wx"});
+async function finish(code) {
     if (win && !win.isDestroyed()) win.destroy();
+    if (code === 0) {
+        await exited.promise;
+        assert.deepEqual([startedShells,liveShells],[1,0]);
+        console.log("Shutdown: one shell started, zero live native PTYs");
+        fs.writeFileSync(path.join(root, "smoke-complete"), "ok", {flag: "wx"});
+    }
     if (code === 0) app.quit();
     else app.exit(code);
 }
 setTimeout(() => { console.error("Smoke test deadline exceeded"); finish(1); }, deadline).unref();
-run().then(() => finish(0), error => { console.error(error); finish(1); });
+run().then(async () => {
+    assert.deepEqual(outbound, []);
+    assert.deepEqual(errors, []);
+    console.log("PASS: no renderer errors or outbound web requests");
+    await finish(0);
+}).catch(error => { console.error(error); finish(1); });

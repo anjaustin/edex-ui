@@ -4,7 +4,7 @@ class FilesystemDisplay {
 
         this.cwd = [];
         this.cwd_path = null;
-        this.iconcolor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
+        this.iconcolor = "currentColor";
         this._formatBytes = require("pretty-bytes").default;
         this.fileIconsMatcher = require("../assets/misc/file-icons-match.js");
         this.icons = require("../assets/icons/file-icons.json");
@@ -17,7 +17,7 @@ class FilesystemDisplay {
             themesDir: {
                 width: 24,
                 height: 24,
-                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m18.8 9.3628v-0.43111c0-0.23797-0.19314-0.43111-0.43111-0.43111h-5.173c-0.23797 0-0.43111 0.19313-0.43111 0.43111v1.7244c0 0.23797 0.19314 0.43111 0.43111 0.43111h5.1733c0.23797 0 0.43111-0.19314 0.43111-0.43111v-0.43111h0.43111v1.7244h-4.3111v4.7422c0 0.23797 0.19314 0.43111 0.43111 0.43111h0.86221c0.23797 0 0.43111-0.19314 0.43111-0.43111v-3.879h3.449v-3.4492z" stroke-width=".086221" fill="${window.theme.colors.light_black}"/>`
+                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m18.8 9.3628v-0.43111c0-0.23797-0.19314-0.43111-0.43111-0.43111h-5.173c-0.23797 0-0.43111 0.19313-0.43111 0.43111v1.7244c0 0.23797 0.19314 0.43111 0.43111 0.43111h5.1733c0.23797 0 0.43111-0.19314 0.43111-0.43111v-0.43111h0.43111v1.7244h-4.3111v4.7422c0 0.23797 0.19314 0.43111 0.43111 0.43111h0.86221c0.23797 0 0.43111-0.19314 0.43111-0.43111v-3.879h3.449v-3.4492z" stroke-width=".086221" fill="var(--color_light_black)"/>`
             },
             kblayout: {
                 width: 24,
@@ -27,7 +27,7 @@ class FilesystemDisplay {
             kblayoutsDir: {
                 width: 24,
                 height: 24,
-                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m17.48 11.949h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m-1.7099-0.56999h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m0 3.4199h-4.56v-1.14h4.56m-5.13-2.85h-1.1399v-1.14h1.14m0 2.8499h-1.1399v-1.14h1.14m0.56998 0h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m1.7099 0.56999h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m5.13-2.8494h-9.1199c-0.62982 0-1.1343 0.51069-1.1343 1.14l-0.0057 5.6998c0 0.62925 0.51013 1.14 1.14 1.14h9.1196c0.62925 0 1.14-0.5107 1.14-1.14v-5.6998c0-0.62926-0.5107-1.14-1.14-1.14z" stroke-width="0.114" fill="${window.theme.colors.light_black}"/>`
+                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m17.48 11.949h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m-1.7099-0.56999h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m0 3.4199h-4.56v-1.14h4.56m-5.13-2.85h-1.1399v-1.14h1.14m0 2.8499h-1.1399v-1.14h1.14m0.56998 0h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m1.7099 0.56999h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m5.13-2.8494h-9.1199c-0.62982 0-1.1343 0.51069-1.1343 1.14l-0.0057 5.6998c0 0.62925 0.51013 1.14 1.14 1.14h9.1196c0.62925 0 1.14-0.5107 1.14-1.14v-5.6998c0-0.62926-0.5107-1.14-1.14-1.14z" stroke-width="0.114" fill="var(--color_light_black)"/>`
             },
             settings: {
                 width: 24,
@@ -68,13 +68,12 @@ class FilesystemDisplay {
         window.addEventListener("resize", () => this.drawVisible(true));
     }
 
-    followTab() {
-        const terminal = window.term[window.currentTerm];
+    followShell() {
+        const terminal = window.term;
         terminal.oncwdchange = (dir, detached) => {
-            if (!dir || terminal !== window.term[window.currentTerm]) return;
+            if (!dir || terminal !== window.term) return;
             this.detached = detached;
             document.querySelector("#filesystem .title p").textContent = detached ? "FILESYSTEM (DETACHED)" : "FILESYSTEM";
-            if (this.detached && terminal.browsing) dir = terminal.browsing;
             if (dir !== this.dirpath || this.loading || this.disks || this.failed) this.readFS(dir);
         };
     }
@@ -83,11 +82,10 @@ class FilesystemDisplay {
         const generation = ++this.generation;
         this.loading = true;
         try {
-            const {entries, parent} = await window.edex.list(dir, window.term[window.currentTerm]?.id);
+            const {entries, parent} = await window.edex.list(dir);
             if (generation !== this.generation) return;
             this.failed = false;
             this.parent = parent;
-            if (this.detached) window.term[window.currentTerm].browsing = dir;
             if (this.dirpath !== dir) this.filesContainer.scrollTop = 0;
             this.dirpath = dir;
             this.cwd = entries.sort((a, b) => Number(b.category === "dir") - Number(a.category === "dir") ||
@@ -225,7 +223,7 @@ class FilesystemDisplay {
         return "'" + file.replaceAll("'", "'\\''") + "'";
     }
     insertPath(file) {
-        try { window.term[window.currentTerm].write(this.quote(file)); }
+        try { window.term?.write(this.quote(file)); }
         catch (error) { this.warning(error); }
     }
     async activate(row, event) {
@@ -236,15 +234,15 @@ class FilesystemDisplay {
         if (row.type !== "up" && (event.ctrlKey || mods.isCtrlOn === "true")) return window.edex.external(row.path);
         if (event.shiftKey || mods.isShiftOn === "true") return this.insertPath(row.path);
         if (row.category === "dir" || row.type === "up") {
-            if (this.detached) return this.readFS(row.path);
-            window.term[window.currentTerm].writelr("cd " + this.quote(row.path));
-            if (this.disks) this.render(this.cwd);
+            // The foreground program may be reading a password, command or
+            // confirmation. Browsing never writes to its input stream.
+            return this.readFS(row.path);
         } else if (row.type === "edex-settings") return window.openSettings();
         else if (row.type === "edex-shortcuts") window.openShortcutsHelp();
         else if (row.type === "edex-theme") return window.themeChanger(row.name.slice(0, -5));
         else if (row.type === "edex-kblayout") window.remakeKeyboard(row.name.slice(0, -5));
         else if (row.category === "file") return this.openFile(row);
-        else this.insertPath(row.path);
+        else this.warning(new Error("Links and special files cannot be opened here. Shift+click to insert the path into the terminal."));
     }
     async reCalculateDiskUsage(dir, generation) {
         this.space_bar.bar.removeAttribute("value");

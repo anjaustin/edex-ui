@@ -9,9 +9,8 @@ const arch = process.argv[2] || os.arch();
 assert.ok(["arm64", "x64"].includes(arch));
 const linux = process.platform === "linux";
 const translated = !linux && os.arch() === "arm64" && arch === "x64";
-const app = process.argv[3] ? path.resolve(process.argv[3]) : linux ?
-    path.resolve("dist",arch === "arm64" ? "linux-arm64-unpacked" : "linux-unpacked","edex-ui") :
-    path.resolve("dist", arch === "arm64" ? "mac-arm64" : "mac", "eDEX-UI.app/Contents/MacOS/eDEX-UI");
+const app = process.argv[3] ? path.resolve(process.argv[3]) :
+    require("./verify-package.cjs").executablePath(process.platform,arch);
 fs.accessSync(app, fs.constants.X_OK);
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "edex-launch-")));
 try {

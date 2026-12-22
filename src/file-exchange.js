@@ -20,9 +20,28 @@ if (windows) {
 } else if (mac) {
     const swap = bind("int renamex_np(const char *, const char *, unsigned int)");
     const copy = bind("int fcopyfile(int, int, void *, unsigned int)");
+    const getattr = bind("int fgetattrlist(int, void *, void *, size_t, unsigned long)");
+    const chflags = bind("int fchflags(int, uint32_t)");
+    // sys/attr.h: attrlist (count, reserved, five bitmaps). Request just
+    // ATTR_CMN_FLAGS on the already validated descriptor, avoiding stat ABI offsets.
+    async function flags(fd) {
+        const request = Buffer.alloc(24), result = Buffer.alloc(8);
+        request.writeUInt16LE(5);
+        request.writeUInt32LE(0x00040000, 4);
+        if (await getattr(fd, request, result, result.length, 0) || result.readUInt32LE() !== result.length) {
+            throw Error("Cannot inspect macOS file flags.");
+        }
+        return result.readUInt32LE(4);
+    }
     replace = (temp, file) => swap(temp, file, 2); // RENAME_SWAP
     metadata = async (from, to) => {
+        const original = await flags(from);
+        // UF_HIDDEN, UF_NODUMP and UF_TRACKED can follow ordinary edited text.
+        // Do not transplant immutable, compressed or system-managed state.
+        if (original & ~0x8041) throw Error("Unsupported macOS file flags. Use an external editor.");
         if (await copy(from, to, null, 5)) throw Error("Cannot preserve file metadata."); // ACL | XATTR
+        if (await flags(to) !== original &&
+            (await chflags(to, original) || await flags(to) !== original)) throw Error("Cannot preserve macOS file flags.");
     };
 } else if (process.platform === "linux") {
     const swap = bind("int renameat2(int, const char *, int, const char *, unsigned int)");

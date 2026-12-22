@@ -122,6 +122,22 @@ class LocationGlobe {
         }, 4000);
     }
 
+    applyTheme(color) {
+        const globe = this.globe;
+        if (!globe) return;
+        const {base, marker, pin, satellite} = window.theme.globe;
+        if (globe instanceof CanvasGlobe) {
+            Object.assign(globe.options, {markerColor:marker || color, pinColor:pin || color});
+            return;
+        }
+        if (globe.baseColor !== (base || color)) globe.setBaseColor(base || color);
+        globe.setMarkerColor(marker || color);
+        globe.setPinColor(pin || color);
+        globe.satelliteColor = satellite || color;
+        globe.font = window.theme.cssvars.font_main;
+        globe.scene.fog?.color.set(window.theme.colors.light_black);
+    }
+
     startAnimation() {
         // At 60 Hz on macOS the original loop normally draws every 50 ms.
         // Use the same wall-clock boundaries as the CPU charts (50 ms per

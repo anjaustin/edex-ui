@@ -9,13 +9,13 @@ const subscribe = channel => listener => {
 };
 contextBridge.exposeInMainWorld("edex", {
     platform: process.platform,
-    init: invoke("init"), settings: invoke("settings"), appearance: invoke("appearance"),
+    init: invoke("init"), settings: invoke("settings"), refresh: invoke("refresh"),
     action: invoke("action"), sample: invoke("sample"), network: invoke("network"), lookup: invoke("lookup"),
     list: invoke("list"), open: invoke("open"), save: invoke("save"), release: invoke("release"),
     external: invoke("external"), changed: subscribe("directory-changed"), onReload: subscribe("reload-ui"),
-    spawn: invoke("spawn"), attach: invoke("attach"), output: subscribe("output"),
-    parsed: (id, receipt) => ipcRenderer.send("parsed", id, receipt),
-    input: (id, data, binary) => ipcRenderer.send("input", id, data, binary),
-    resize: (id, cols, rows) => ipcRenderer.send("resize", id, cols, rows),
+    terminalReady: invoke("terminal-ready"), output: subscribe("output"),
+    parsed: receipt => ipcRenderer.send("parsed", receipt),
+    input: (data, binary) => ipcRenderer.send("input", data, binary),
+    resize: (cols, rows) => ipcRenderer.send("resize", cols, rows),
     copy: invoke("copy"), paste: invoke("paste")
 });

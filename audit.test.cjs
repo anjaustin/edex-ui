@@ -21,6 +21,9 @@ test('Icons: all generated file rules select bundled geometry with positive dime
     const rules = Array.from(iconRules, ([, icon]) => icon);
     assert.equal(rules.length, 2408);
     assert.deepEqual([...new Set(rules.filter(name => !Object.hasOwn(icons,name)))], []);
+    const direct = ['showDisks','up','dir','symlink','file','other','disk','rom','usb',
+        'audio','play','pause','volume','mute','fullscreen','fullscreen-exit'];
+    assert.deepEqual(new Set(Object.keys(icons)), new Set([...rules,...direct]));
     for (const [name, icon] of Object.entries(icons)) {
         assert.ok(Number.isFinite(icon.width) && icon.width > 0 && Number.isFinite(icon.height) && icon.height > 0, name);
         assert.match(icon.svg, /<(path|polygon|circle|rect|ellipse)\b/,name);
@@ -67,11 +70,7 @@ function clock() {
 function ui(t, settings = {}) {
     const dom = new JSDOM(`<body><section id="boot_screen"></section>
         <section id="filesystem"></section><section id="keyboard"></section>
-        <div id="panel"></div><ul id="main_shell_tabs">${
-            [0,1,2,3,4].map(i => `<li id="shell_tab${i}"></li>`).join('')
-        }</ul><div id="main_shell_innercontainer">${
-            [0,1,2,3,4].map(i => `<pre id="terminal${i}"></pre>`).join('')
-        }</div></body>`, { runScripts: 'outside-only' });
+        <div id="panel"></div><section id="main_shell"><h3 class="title"><p></p></h3></section></body>`, { runScripts: 'outside-only' });
     // jsdom reports exceptions from event handlers without failing the
     // dispatching test. A later listener can still satisfy its assertions.
     const errors = [];
@@ -92,19 +91,22 @@ function ui(t, settings = {}) {
         settings: { ...require('./src/profile').validateSettings({}, process.cwd()), ...settings },
         themes: {tron: JSON.parse(source('assets/themes/tron.json'))},
         layouts: Object.fromEntries([...layouts].map(([name, text]) => [name.slice(0,-5),JSON.parse(text)])),
-        shortcuts: [], monitors: 1, log: ['boot']
+        shortcuts: [], monitors: 1, log: ['boot'], warnings: [], revision: 1
     };
     const io = { readdir: async () => [] };
     const bridge = {
-        platform: 'linux', appearance: async () => {}, changed: noop, onReload: handler => { bridge.reload = handler; },
+        platform: 'linux', changed: noop, onReload: handler => { bridge.reload = handler; },
+        refresh: async () => structuredClone({...profile,revision:profile.revision+1}),
         list: async dir => ({entries: await listDirectory(dir, io), parent: path.dirname(dir)}),
         open: async file => ({id: file, kind: 'text', text: `contents of ${file}`}),
         release: noop, save: async (file, text) => writes.push([file, text]),
-        settings: async value => {
+        settings: async (value,revision) => {
+            assert.equal(revision,profile.revision);
             writes.push(['/profile/settings.json', JSON.stringify(value)]);
-            return value;
+            return {settings:value,revision:revision+1};
         },
-        spawn: async slot => ({slot, id: slot + 100}), attach: async () => {}
+        output: fn => { bridge.receive = fn; return () => { delete bridge.receive; }; },
+        terminalReady: async () => {}
     };
     const deps = {
         'pretty-bytes': require('pretty-bytes'),
@@ -112,15 +114,18 @@ function ui(t, settings = {}) {
         '../assets/icons/file-icons.json': icons
     };
     class Client {
-        constructor({id, slot}) {
-            this.id = id;
-            this.slot = slot;
-            this.term = { focus: noop, dispose: noop };
+        constructor(host) {
+            this.term = { focus: noop, dispose: noop, cols:80, rows:24 };
+            if (host) host.append(doc.createElement('textarea'));
             this.oncwdchange = noop;
         }
         write(s) { input.push(s); }
         writelr(s) { this.write(s + '\r'); }
-        resendCWD() { this.oncwdchange(this.cwd); }
+        applyTheme() {}
+        receive(type,data) {
+            if (type === 'exit') this.onclose(data);
+            else if (type === 'cwd') this.oncwdchange(data);
+        }
         fit() {}
     }
     Object.assign(w, timers, {
@@ -128,8 +133,8 @@ function ui(t, settings = {}) {
         FontFace: class { async load() {} },
         console: { warn: noop, log: noop, info: noop },
         require: key => { if (!Object.hasOwn(deps,key)) throw Error(`Unexpected dependency: ${key}`); return deps[key]; },
-        AudioManager: class { constructor() { return new Proxy({}, { get: () => ({ play: noop }) }); } },
-        Terminal: Client
+        AudioManager: class { constructor() { return new Proxy({}, { get: (_,name) => name === 'dispose' ? noop : { play: noop } }); } },
+        Terminal: Client, UpdateChecker: class {}, confirm: () => true
     });
     doc.fonts = new Set();
     w.Modal = load('modal').Modal;
@@ -140,8 +145,7 @@ function ui(t, settings = {}) {
     run(source('_renderer.js'), '_renderer.js');
     w._delay = async () => {};
     w.theme = { colors: {}, r: 1, g: 2, b: 3 };
-    w.currentTerm = 0;
-    w.term = { 0: new Client({id: 100, slot: 0}) };
+    w.term = new Client();
     w.keyboard = {
         linkedToTerm: true,
         attach() { this.linkedToTerm = true; },
@@ -151,7 +155,7 @@ function ui(t, settings = {}) {
     w.mods = { netstat: { iface: 'en0' } };
     const display = w.fsDisp = new FilesystemDisplay({ parentId: 'filesystem' });
     display.reCalculateDiskUsage = noop;
-    display.followTab();
+    display.followShell();
     const open = name => display.openFile({ name, path: `/work/${name}`, type: 'file' });
     const save = async index => {
         const button = Array.from(doc.querySelectorAll('.modal_popup button'))
@@ -229,7 +233,7 @@ test('Dialog: Settings owns focus through loading, nested warnings, Tab and both
     w.remakeKeyboard('en-US');
     const shell = doc.createElement('textarea');
     doc.body.append(shell);
-    w.term[0].term.focus = () => shell.focus();
+    w.term.term.focus = () => shell.focus();
     shell.focus();
     const hold = pending();
     w.si.networkInterfaces = () => hold.promise;
@@ -260,21 +264,20 @@ test('Dialog: Settings owns focus through loading, nested warnings, Tab and both
     tapA(w);
     assert.deepEqual(input,['a']);
 });
-test('Keyboard: all 95 on-screen tab shortcuts stay out of the shell', t => {
-    const {w,doc,input} = ui(t);
-    w.shortcuts = [{enabled:true,type:'app',action:'TAB_X',trigger:'Ctrl+X'}];
+test('Keyboard: all layouts leave retired tab shortcuts unbound', t => {
+    const {w,doc} = ui(t);
     const actions = [];
     w.useAppShortcut = name => actions.push(name);
     for (const layout of Object.keys(w.profile.layouts)) {
         w.remakeKeyboard(layout);
         w.keyboard.container.dataset.isCtrlOn = 'true';
         for (const digit of '12345') {
-            const key = doc.querySelector(`[data-cmd="${digit}"],[data-shift_cmd="${digit}"]`);
+            const key = doc.querySelector('[data-cmd="'+digit+'"],[data-shift_cmd="'+digit+'"]');
             w.keyboard.pressKey(key);
-            assert.deepEqual(actions.splice(0),['TAB_'+digit],layout+' '+digit);
         }
     }
-    assert.deepEqual(input,[]);
+    assert.deepEqual(actions,[]);
+    assert.equal(w.focusShellTab,undefined);
 });
 test('Keyboard: Shift and Caps Lock preserve acute accents on Spanish and Bépo layouts', t => {
     const {w,doc,input} = ui(t);
@@ -317,28 +320,44 @@ test('Keyboard: switching layouts clears a pending accent and keeps password mod
     w.keyboard.pressKey(doc.querySelector('[data-cmd="e"]'));
     assert.deepEqual(input,['e']);
 });
-test('Reload: cancellation and theme retry keep the in-session privacy choice', async t => {
+test('Reload: refresh and theme changes preserve keyboard privacy and the live terminal', async t => {
     const {w,bridge} = ui(t);
+    w.profile.themes.navy = JSON.parse(source('assets/themes/nord.json'));
     w.remakeKeyboard('en-US');
     w.keyboard.togglePasswordMode();
-    w.term[0].snapshot = async () => ({cols:80,rows:24,text:''});
-    const states = [];
-    bridge.action = async (action,state) => {
-        if (action === 'reload') { states.push(state); return false; }
-    };
+    const original = w.term;
     await bridge.reload();
     await w.themeChanger('navy');
     assert.equal(w.passwordMode,'true');
-    assert.deepEqual(states.map(s => [s.passwordMode,s.theme]),[[true,undefined],[true,'navy']]);
+    assert.equal(w.keyboard.container.dataset.passwordMode,'true');
+    assert.equal(w.settings.theme,'navy');
+    assert.equal(w.term,original);
+    assert.equal(w.profile.revision,3);
 });
-test('Tabs: last exit clears selection; the same slot can start another session', async t => {
-    const {w,doc} = ui(t);
-    delete w.term[0];
-    await w.focusShellTab(1);
-    w.term[1].onclose();
-    assert.equal(doc.querySelector('#main_shell_tabs .active,pre.active'),null);
-    await w.focusShellTab(1);
-    assert.ok(w.term[1]);
+test('Terminal: subscribe and focus before startup, remove the view on exit', async t => {
+    const {w,doc,bridge,input} = ui(t);
+    w.remakeKeyboard('en-US');
+    const ready = t.mock.fn(async (cols,rows) => {
+        assert.deepEqual([cols,rows],[80,24]);
+        assert.equal(doc.querySelectorAll('#terminal textarea').length,1);
+        assert.equal(doc.querySelector('#main_shell_tabs'),null);
+        bridge.receive('cwd','/B');
+    });
+    bridge.terminalReady = ready;
+    await w.initShell();
+    await tick();
+    assert.equal(w.fsDisp.dirpath,'/B');
+    assert.equal(ready.mock.callCount(),1);
+    const dispose = t.mock.method(w.term.term,'dispose');
+    bridge.receive('exit',{exitCode:2});
+    w.dispatchEvent(new w.Event('pagehide'));
+    assert.equal(dispose.mock.callCount(),1);
+    assert.equal(doc.querySelector('#terminal textarea'),null);
+    assert.match(doc.querySelector('#terminal').textContent,/status 2/);
+    assert.equal(bridge.receive,undefined);
+    assert.equal(w.term,null);
+    tapA(w);
+    assert.deepEqual(input,[]);
 });
 test('Media: image failure explains the problem, audio controls accept keyboard input', t => {
     const {w,doc,display,load,input} = ui(t);
@@ -374,53 +393,146 @@ test('Settings: an argument vector survives a save on Unix', async t => {
     assert.deepEqual(JSON.parse(writes.at(-1)[1]).shellArgs, args);
 });
 
-test('Control: sequential tab opens consume distinct replies', async t => {
-    const { w } = ui(t);
-    await w.focusShellTab(1);
-    await w.focusShellTab(2);
-    assert.deepEqual([w.term[1].id, w.term[2].id], [101, 102]);
+test('Terminal: a spawn failure removes the only input target and reports the reason', async t => {
+    const {w,doc,bridge} = ui(t);
+    bridge.terminalReady = async () => { throw Error('unavailable executable'); };
+    await w.initShell();
+    assert.equal(w.term,null);
+    assert.equal(bridge.receive,undefined);
+    assert.equal(doc.querySelector('#terminal textarea'),null);
+    assert.match(doc.body.textContent,/unavailable executable/);
 });
-
-test('Tabs: two pending opens consume distinct replies', async t => {
-    const { w, bridge } = ui(t);
-    const slow = pending(), fast = pending();
-    bridge.spawn = slot => slot === 1 ? slow.promise : fast.promise;
-    const first = w.focusShellTab(1);
-    const second = w.focusShellTab(2);
-    fast.release({slot: 2, id: 102});
-    await second;
-    slow.release({slot: 1, id: 101});
-    await first;
-    assert.deepEqual([w.term[1].id, w.term[2].id], [101, 102]);
-    assert.equal(w.currentTerm, 2);
+test('Keyboard: entering password mode clears pending feedback and suppresses physical, touch and mouse labels', t => {
+    const {w,doc,input} = ui(t);
+    w.remakeKeyboard('en-US');
+    const a = doc.querySelector('[data-cmd="a"]');
+    const enter = doc.querySelector('.keyboard_enter');
+    const physical = (type,key,code) => doc.dispatchEvent(new w.KeyboardEvent(type,{key,code}));
+    const feedback = () => doc.querySelectorAll('#keyboard .active,#keyboard .blink').length;
+    physical('keydown','a','KeyA');
+    assert.equal(feedback(),1);
+    physical('keyup','a','KeyA');
+    assert.equal(feedback(),1);
+    w.keyboard.togglePasswordMode();
+    assert.equal(feedback(),0);
+    for (const type of ['keydown','keyup']) {
+        physical(type,'a','KeyA');
+        physical(type,'Enter','Enter');
+        physical(type,'Shift','ShiftLeft');
+        assert.equal(w.keyboard.container.dataset.isShiftOn,String(type==='keydown'));
+        assert.equal(feedback(),0);
+    }
+    for (const target of [a,enter]) {
+        for (const type of ['mousedown','mouseup','touchstart','touchend']) {
+            const event = new w.Event(type,{bubbles:true,cancelable:true});
+            event.changedTouches = [{target}];
+            target.dispatchEvent(event);
+            assert.equal(feedback(),0);
+        }
+    }
+    assert.deepEqual(input,['a','a','\r','\r']);
 });
-
-test('Tabs: an unsuccessful open can be retried', async t => {
-    const { w, bridge } = ui(t);
-    let calls = 0;
-    bridge.spawn = async slot => {
-        if (++calls === 1) throw Error('No slot');
-        return {slot,id:101};
+test('File list: browsing folders, parents and disks never submits terminal input', async t => {
+    const {w,display,input} = ui(t);
+    w.remakeKeyboard('en-US');
+    const visits = [];
+    display.readFS = dir => visits.push(dir);
+    for (const type of ['dir','up','disk','rom','usb']) {
+        await display.activate({category:'dir',type,path:'/'+type},{});
+    }
+    assert.deepEqual(visits,['/dir','/up','/disk','/rom','/usb']);
+    assert.deepEqual(input,[]);
+    await display.activate({type:'dir',category:'dir',path:'/a b'},{shiftKey:true});
+    assert.deepEqual(input,["'/a b'"]);
+});
+test('File list: links and special entries wait for explicit path insertion', async t => {
+    const {w,doc,display,input,io} = ui(t);
+    w.remakeKeyboard('en-US');
+    io.readdir = async () => ['linked folder','pipe'];
+    io.lstat = async file => ({
+        isDirectory:()=>false, isFile:()=>false, isSymbolicLink:()=>file.endsWith('linked folder')
+    });
+    await display.readFS('/work');
+    const link = doc.querySelector('.fs_disp_symlink');
+    link.click();
+    assert.deepEqual(input,[]);
+    assert.match(w.Modal.active.element.textContent,/Shift\+click/);
+    w.Modal.active.close();
+    doc.querySelector('.fs_disp_other').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    assert.deepEqual(input,[]);
+    w.Modal.active.close();
+    link.dispatchEvent(new w.MouseEvent('click',{shiftKey:true}));
+    assert.deepEqual(input,[`'${path.join('/work','linked folder')}'`]);
+});
+test('Search: choosing a result waits for the explicit Insert path action', t => {
+    const {w,doc,display,input} = ui(t);
+    display.cwd = [{name:'folder',path:'/work/folder'}];
+    w.useAppShortcut('FUZZY_SEARCH');
+    doc.querySelector('#fuzzyFinder-results li').click();
+    assert.deepEqual(input,[]);
+    const action = w.Modal.active.element.querySelector('button');
+    assert.equal(action.textContent,'Insert path');
+    action.click();
+    assert.deepEqual(input,["'/work/folder'"]);
+});
+test('Settings: newer edits remain dirty after a deferred save; reload, restart and close are guarded', async t => {
+    const {w,doc,bridge} = ui(t);
+    const hold = pending(), called = [];
+    bridge.refresh = bridge.action = async name => called.push(name);
+    bridge.settings = async (data,revision) => {
+        assert.equal(data.username,'one');
+        assert.equal(revision,1);
+        await hold.promise;
+        return {settings:data,revision:2};
     };
-    await w.focusShellTab(1);
-    await w.focusShellTab(1);
-    assert.equal(calls, 2);
-    assert.equal(w.currentTerm, 1);
+    w.confirm = () => false;
+    await w.openSettings();
+    const field = doc.querySelector('#settingsEditor-username');
+    const status = doc.querySelector('#settingsEditorStatus');
+    const modal = w.Modal.active;
+    const blocked = () => !w.dispatchEvent(new w.Event('beforeunload',{cancelable:true}));
+    assert.equal(blocked(),false);
+    field.value = 'one';
+    const save = w.writeSettingsFile();
+    assert.equal(blocked(),true);
+    modal.close();
+    assert.ok(!modal.closed);
+    await w.reloadUI();
+    field.value = 'two';
+    hold.release();
+    await save;
+    assert.equal(w.settings.username,'one');
+    assert.equal(field.value,'two');
+    assert.match(status.textContent,/unsaved/i);
+    assert.equal(blocked(),true);
+    await w.reloadUI();
+    [...modal.element.querySelectorAll('button')].find(b => b.textContent === 'Restart eDEX').click();
+    assert.deepEqual(called,[]);
+    modal.close();
+    assert.ok(!modal.closed);
+    bridge.settings = async (data,revision) => {
+        assert.equal(revision,2);
+        return {settings:data,revision:3};
+    };
+    await w.writeSettingsFile();
+    assert.equal(w.settings.username,'two');
+    assert.equal(blocked(),false);
+    assert.match(status.textContent,/Settings saved/);
 });
-
-test('Tabs: closing a background shell leaves the active shell selected', async t => {
-    const { w } = ui(t);
-    for (const i of [1, 2]) await w.focusShellTab(i);
-    w.term[1].onclose();
-    assert.equal(w.currentTerm, 2);
-});
-
-test('Tabs: first focus reflects a previously received directory', async t => {
-    const { w, bridge, display } = ui(t);
-    bridge.attach = async () => { w.term[1].cwd = '/B'; };
-    await w.focusShellTab(1);
-    await tick();
-    assert.equal(display.dirpath, '/B');
+test('Settings: editing a clean form during refresh keeps the draft and original revision', async t => {
+    const {w,doc,bridge} = ui(t);
+    await w.openSettings();
+    const hold = pending();
+    bridge.refresh = () => hold.promise;
+    const refresh = w.reloadUI();
+    const field = doc.querySelector('#settingsEditor-username');
+    field.value = 'late';
+    hold.release({...w.profile,revision:2});
+    await refresh;
+    assert.ok(field.isConnected);
+    assert.equal(field.value,'late');
+    assert.equal(w.profile.revision,1);
+    assert.match(doc.body.textContent,/draft is still open/);
 });
 
 const stat = { mtime: new Date(), size: 1, isFile: () => true,
@@ -457,8 +569,8 @@ test('File list: switching to B during a read of A eventually shows B', async t 
     const { display, w, io } = ui(t);
     const slow = pending();
     io.readdir = async p => p === '/A' ? slow.promise : [];
-    w.term[0].oncwdchange('/A');
-    w.term[0].oncwdchange('/B');
+    w.term.oncwdchange('/A');
+    w.term.oncwdchange('/B');
     slow.release([]);
     await tick();
     assert.equal(display.dirpath, '/B');
@@ -668,7 +780,7 @@ test('PDF viewer: next page requested during rendering is drawn when ready', t =
 });
 
 // The replacement transport uses a per-session subscription, no network socket.
-const { TerminalSession, closeTerminals } = require('./src/terminal-session');
+const { TerminalSession, closeTerminal } = require('./src/terminal-session');
 const { Monitor } = require('./src/monitor');
 const { Profile } = require('./src/profile');
 const fsPromises = require('node:fs/promises');
@@ -712,40 +824,37 @@ function backend() {
         };
         return { events, kill: noop, pause: noop, resume: noop, onData: on('data'), onExit: on('exit') };
     }
-    return { create: () => new TerminalSession(1, { shell: 'bash', args: [], env: {}, cwd: '/work' }, noop, spawn) };
+    return { create: (send=noop,exit=noop) => new TerminalSession({ shell: 'bash', args: [], env: {}, cwd: '/work', cols:80, rows:24 }, send, exit, spawn) };
 }
-test('Terminal: quit waits for all native exits and resumes once after repeated requests', async t => {
+test('Terminal: quit waits for native exit and resumes once after repeated requests', async t => {
     const app = new EventEmitter();
     const quit = t.mock.fn();
     app.quit = quit;
     const {create} = backend();
-    const tabs = [create(),create(),create()];
-    const exited = {exitCode:0};
-    tabs[0].tty.kill = () => tabs[0].tty.events.emit('exit',exited);
-    const pending = closeTerminals(app,tabs.values());
-    assert.ok(tabs.every(tab => tab.closed));
+    const terminal = create();
+    const pending = closeTerminal(app,terminal);
+    assert.ok(terminal.closed);
     const preventDefault = t.mock.fn();
     app.emit('will-quit',{preventDefault});
-    tabs[1].tty.events.emit('exit',exited);
     await tick();
     assert.equal(quit.mock.callCount(),0);
     app.emit('will-quit',{preventDefault});
-    tabs[2].tty.events.emit('exit',exited);
+    terminal.tty.events.emit('exit',{exitCode:0});
     await pending;
     assert.equal(preventDefault.mock.callCount(),2);
     assert.equal(quit.mock.callCount(),1);
     assert.equal(app.listenerCount('will-quit'),0);
-    assert.ok(tabs.every(tab => tab.tty.events.eventNames().length===0));
+    assert.equal(terminal.tty.events.eventNames().length,0);
 });
 test('Terminal: natural exit and closing without a quit request do not initiate quit', async () => {
     const app = new EventEmitter();
     app.quit = assert.fail;
     const terminal = backend().create();
-    await closeTerminals(app,[]);
-    const closed = closeTerminals(app,[terminal]);
+    await closeTerminal(app);
+    const closed = closeTerminal(app,terminal);
     terminal.tty.events.emit('exit',{exitCode:0});
     await closed;
-    await closeTerminals(app,[terminal]);
+    await closeTerminal(app,terminal);
     assert.equal(app.listenerCount('will-quit'),0);
 });
 test('Terminal: a missing native exit callback cannot keep the quit guard installed', async t => {
@@ -755,7 +864,7 @@ test('Terminal: a missing native exit callback cannot keep the quit guard instal
     const warning = t.mock.method(console,'warn',noop);
     app.quit = t.mock.fn();
     const terminal = backend().create();
-    const pending = closeTerminals(app,[terminal]);
+    const pending = closeTerminal(app,terminal);
     app.emit('will-quit',{preventDefault:noop});
     assert.equal(timers.jobs.size,1);
     const [timer] = timers.jobs.values();
@@ -768,14 +877,13 @@ test('Terminal: a missing native exit callback cannot keep the quit guard instal
     assert.equal(terminal.tty.events.eventNames().length,0);
     assert.equal(timers.jobs.size,0);
 });
-test('Terminal: ten closed tabs leave no timers or subscriptions', t => {
+test('Terminal: ten disposed sessions leave no timers or subscriptions', t => {
     const { create } = backend();
     const timers = clock();
     t.mock.method(global, 'setTimeout', timers.setTimeout);
     t.mock.method(global, 'clearTimeout', timers.clearTimeout);
     for (let i = 0; i < 10; i++) {
         const terminal = create();
-        terminal.attach(noop);
         terminal.tty.events.emit('data', 'ready');
         terminal.dispose();
         terminal.tty.events.emit('exit', { exitCode: 0 });
@@ -784,18 +892,45 @@ test('Terminal: ten closed tabs leave no timers or subscriptions', t => {
     }
     assert.equal(timers.jobs.size, 0);
 });
-test('Terminal: renderer reconnects keep exactly one output subscription', () => {
+if (['linux','darwin'].includes(process.platform)) {
+    test('Terminal: native cwd sampling sends changes once and stops after disposal', async () => {
+        const events = [];
+        const terminal = backend().create((...args) => events.push(args));
+        Object.assign(terminal.tty,{pid:process.pid,process:'node'});
+        await terminal.update();
+        await terminal.update();
+        assert.deepEqual(events,[['cwd','/work'],['cwd',process.cwd()],['process','node']]);
+        const update = terminal.update();
+        terminal.dispose();
+        await update;
+        assert.equal(events.length,3);
+        assert.equal(terminal.timer,null);
+    });
+}
+test('Terminal: resize rejects invalid dimensions, forwards real changes and stops on exit', () => {
     const terminal = backend().create();
-    for (let i = 0; i < 3; i++) {
-        terminal.attach(noop);
-        if (i < 2) terminal.detach();
-    }
-    assert.equal(terminal.tty.events.listenerCount('data'), 1);
+    const sizes = [];
+    terminal.tty.resize = (...size) => sizes.push(size);
+    for (const size of [[0,25],[80,Infinity],['80',25],[4097,25],[80,1.2],[120,30]]) terminal.resize(...size);
+    terminal.tty.events.emit('exit',{exitCode:23});
+    terminal.resize(80,25);
+    assert.deepEqual(sizes,[[120,30]]);
 });
-test('Terminal: output produced before the UI attaches is preserved', () => {
-    const terminal = backend().create(), output = [];
-    terminal.tty.events.emit('data', 'startup');
-    terminal.attach((type, data) => { if (type === 'data') output.push(data); });
+test('Terminal: exactly one subscription until native exit, no input after exit', t => {
+    const exit = t.mock.fn(), terminal = backend().create(noop,exit);
+    const write = terminal.tty.write = t.mock.fn();
+    assert.equal(terminal.tty.events.listenerCount('data'), 1);
+    terminal.tty.events.emit('exit',{exitCode:1});
+    terminal.write('ignored');
+    terminal.dispose();
+    assert.equal(write.mock.callCount(),0);
+    assert.equal(exit.mock.callCount(),1);
+    assert.equal(terminal.tty.events.listenerCount('data'),0);
+});
+test('Terminal: initial output reaches the subscribed view in order', () => {
+    const output = [];
+    const terminal = backend().create((type,data) => { if (type === 'data') output.push(data); });
+    terminal.tty.events.emit('data','startup');
     terminal.tty.events.emit('data', 'ready');
     terminal.dispose();
     assert.deepEqual(output, ['startup','ready']);
@@ -922,20 +1057,29 @@ test('Keyboard: held input stops on blur and a held shortcut runs once', t => {
     w.dispatchEvent(new w.Event('blur'));
     assert.equal(timers.jobs.size, 0);
 });
-test('Keyboard: physical tab shortcut is captured once before terminal handlers', async t => {
-    const {w, doc, bridge} = ui(t);
-    w.shortcuts = [{type:'app', trigger:'Ctrl+X', action:'TAB_X', enabled:true}];
-    w.remakeKeyboard('en-US');
-    let count = 0;
-    bridge.spawn = async slot => { count++; return {slot,id:slot + 1}; };
-    for (const repeat of [false,true]) {
-        const e = new w.KeyboardEvent('keydown', {ctrlKey: true,key:'3', code:'Digit3',cancelable:true,repeat});
-        doc.dispatchEvent(e);
-        assert.equal(e.defaultPrevented, true);
+test('Keyboard: physical shortcuts match the logical key before code in both orders', async t => {
+    const {w,doc} = ui(t);
+    const dir = await fsPromises.mkdtemp(path.join(require('node:os').tmpdir(),'edex-keys-'));
+    t.after(() => fsPromises.rm(dir,{recursive:true,force:true}));
+    const {shortcuts} = await new (require('./src/profile').Profile)(dir).load();
+    const seen = [];
+    w.useAppShortcut = name => seen.push(name);
+    for (const order of [shortcuts,shortcuts.toReversed()]) {
+        w.shortcuts = order;
+        w.remakeKeyboard('en-DVORAK');
+        for (const {trigger,action,enabled,type} of order.filter(c=>c.type==='app')) {
+            const key = trigger.split('+').at(-1);
+            const code = key === 'V' ? 'KeyK' : 'KeyV';
+            for (const repeat of [false,true]) {
+                const e = new w.KeyboardEvent('keydown',{ctrlKey:true,shiftKey:true,key,code,cancelable:true,repeat});
+                doc.dispatchEvent(e);
+                assert.equal(e.defaultPrevented,enabled,key);
+            }
+            assert.deepEqual(seen.splice(0),enabled ? [action] : [],key);
+        }
+        doc.dispatchEvent(new w.KeyboardEvent('keydown',{ctrlKey:true,shiftKey:true,key:'Unidentified',code:'KeyK'}));
+        assert.deepEqual(seen.splice(0),['SHORTCUTS']);
     }
-    await tick();
-    assert.equal(w.currentTerm, 2);
-    assert.equal(count, 1);
 });
 test('Editor: typing during an in-flight save leaves the new text dirty', async t => {
     const {w, open, doc, save, bridge, display} = ui(t);
@@ -1063,7 +1207,7 @@ async function textFixture(t, data) {
     const files = new Files(dir, noop);
     t.after(async () => { files.reset(); await fsPromises.rm(dir, {recursive:true,force:true}); });
     await fsPromises.writeFile(file,data,{mode:0o640});
-    await files.list(dir,[]);
+    await files.list(dir);
     return {files,file,dir};
 }
 test('Files: external edits are retained without leaking temporary files', async t => {
@@ -1190,7 +1334,7 @@ test('Files: an ordinary .edex- name still schedules a directory refresh', async
     });
     const calls = [];
     files.notify = path => calls.push(path);
-    await files.list(dir,[]);
+    await files.list(dir);
     event('rename','.edex-notes');
     await new Promise(resolve => setTimeout(resolve,300));
     assert.deepEqual(calls,[dir]);
@@ -1230,8 +1374,12 @@ test('Settings: migrate quoted legacy arguments on Unix and reject non-string en
     assert.throws(() => validateSettings({audioVolume:1.1},root),/volume/);
     assert.throws(() => validateSettings({shellArgs:[{}]},root),/arguments/);
 });
-test('Terminal: delayed startup applies backpressure and replays output once', t => {
-    const session = backend().create();
+test('Terminal: initial output applies backpressure until the latest receipt', t => {
+    const read = [];
+    let receipt;
+    const session = backend().create((type,data,token) => {
+        if (type === 'data') { read.push(data); receipt = token; }
+    });
     t.after(() => session.dispose());
     const pause = t.mock.method(session.tty, 'pause');
     const resume = t.mock.method(session.tty, 'resume');
@@ -1239,19 +1387,10 @@ test('Terminal: delayed startup applies backpressure and replays output once', t
     session.tty.events.emit('data',chunk);
     session.tty.events.emit('data','tail');
     assert.equal(pause.mock.callCount(),1);
-    const read = [];
-    let receipt;
-    const attach = () => session.attach((type,data,token) => {
-        if (type === 'data') { read.push(data); receipt = token; }
-    });
-    attach();
     assert.equal(resume.mock.callCount(),0);
     session.acknowledge(receipt);
     assert.equal(resume.mock.callCount(),1);
-    session.detach();
-    attach();
-    assert.equal(resume.mock.callCount(),1);
-    assert.deepEqual(read,[chunk+'tail']);
+    assert.deepEqual(read,[chunk,'tail']);
 });
 test('Monitoring: overlap shares a single call and a timed-out worker is retired', async () => {
     const worker = new EventEmitter();
@@ -1351,7 +1490,7 @@ test('Files: limit is eight MiB of UTF-8 bytes and invalid text cannot replace a
 test('Files: refreshing or resetting revokes stale listings and editor handles', async t => {
     const {files,dir,file} = await textFixture(t,'before');
     const {id} = await files.open(file);
-    const list = files.list(dir,[]);
+    const list = files.list(dir);
     files.reset();
     assert.deepEqual(await list,[]);
     assert.equal(files.entries.size,0);
@@ -1375,11 +1514,11 @@ test('Files: changes during enumeration are delivered after the list, stale watc
         watches.at(-1)?.listener('rename','new.txt');
         return names;
     });
-    await files.list(dir,[]);
+    await files.list(dir);
     assert.deepEqual(calls,[]);
     await new Promise(resolve => setTimeout(resolve,250));
     assert.deepEqual(calls,[dir]);
-    await files.list(dir,[]);
+    await files.list(dir);
     assert.equal(watches[0].close.mock.callCount(),1);
     watches[0].listener('rename','late.txt');
     files.reset();
@@ -1487,18 +1626,15 @@ test('Keyboard: existing custom Ctrl, Caps Lock and Shift mappings take preceden
     assert.deepEqual(input,['custom','X','q']);
 });
 
-test('Terminal: only the active renderer can release output backpressure', t => {
-    const session = backend().create();
+test('Terminal: stale and duplicate receipts cannot release backpressure', t => {
+    const receipts = [];
+    const session = backend().create((type,data,receipt) => { if (receipt) receipts.push(receipt); });
     t.after(() => session.dispose());
     const resume = t.mock.method(session.tty, 'resume');
-    const receipts = [];
-    const attach = () => session.attach((type,data,receipt) => { if (receipt) receipts.push(receipt); });
     const fill = () => session.tty.events.emit('data','x'.repeat(1024 * 1024));
-    attach();
     fill();
     assert.equal(session.paused,true);
-    session.detach();
-    attach();
+    session.acknowledge(receipts[0]);
     fill();
     assert.equal(receipts.length,2);
     session.acknowledge(receipts[0]);
@@ -1530,101 +1666,99 @@ test('Editor: dirty text blocks a theme change before altering the active profil
     assert.equal(field.value,'still here');
     assert.match(doc.body.textContent,/before reloading/);
 });
-test('Reload: error dialog and menu use the same serialized terminal snapshot', async t => {
-    for (const viaMenu of [true,false]) {
-        const {w,bridge} = ui(t);
-        const actions = [];
-        bridge.action = async (name,data) => actions.push([name,data]);
-        w.term[0].snapshot = async () => ({cols:80,rows:24,text:'hello'});
-        if (viaMenu) await bridge.reload();
-        else {
-            const modal = new w.Modal({type:'error',message:'Test'});
-            modal.element.querySelectorAll('button')[1].click();
-            await tick();
-        }
-        assert.deepEqual(actions.map(([name])=>name),['pauseOutput','reload']);
-        assert.equal(actions[1][1].buffers[100].text,'hello');
-        assert.equal(actions[1][1].active,0);
-    }
+test('Reload: error dialog and menu refresh the same document without pausing output', async t => {
+    const {w,bridge} = ui(t);
+    w.remakeKeyboard('en-US');
+    const original = w.term;
+    const modal = new w.Modal({type:'error',message:'test'});
+    modal.element.querySelectorAll('button')[1].click();
+    await tick();
+    assert.equal(modal.closed,true);
+    await bridge.reload();
+    assert.equal(w.profile.revision,3);
+    assert.equal(w.term,original);
 });
-test('Reload: real xterm scroll, cursor, split SGR and position reply match an uninterrupted terminal', async t => {
-    const {Terminal} = require('@xterm/xterm');
-    const {SerializeAddon} = require('@xterm/addon-serialize');
-    const {capture,apply} = require('./src/terminal-state');
-    const create = () => {
-        const term = new Terminal({cols:90,rows:20});
-        t.after(() => term.dispose());
-        return term;
-    };
-    const write = (term,text) => new Promise(resolve => term.write(text,resolve));
-    const original = create(), serializer = new SerializeAddon();
-    original.loadAddon(serializer);
-    await write(original,'\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[3;8r\x1b[8;1HBOTTOM\x1b[3');
-    const restored = create();
-    await write(restored, serializer.serialize());
-    apply(restored, structuredClone(capture(original)));
-    for (const term of [original,restored]) {
-        const replies = [];
-        term.onData(data => replies.push(data));
-        await write(term,'1mRED\x1b[0m\r\nAFTER\x1b[6n');
-        assert.equal(term.buffer.active.getLine(6).translateToString(true),'BOTTOMRED');
-        assert.equal(term.buffer.active.getLine(6).getCell(6).getFgColor(),1);
-        assert.equal(term._core.coreService.isCursorHidden,true);
-        assert.equal(term._core.coreMouseService.activeEncoding,'SGR');
-        assert.deepEqual(replies,['\x1b[8;6R']);
-        await write(term,'\x1b[?1049l\x1b]0;partial');
-        assert.throws(() => capture(term),/incomplete/);
-        await write(term,' title\x07');
-        assert.equal(capture(term).state,0);
-    }
-});
-test('Reload: editing during a snapshot reattaches all live terminals and permits retry', async t => {
-    const {w,doc,open,bridge} = ui(t);
-    const seen = [], hold = pending();
-    bridge.action = async name => { seen.push(name); };
-    bridge.attach = async id => { seen.push(id); };
-    await w.focusShellTab(1);
-    seen.length = 0;
-    w.term[0].snapshot = () => hold.promise;
-    w.term[1].snapshot = async () => ({text:'tab two'});
+test('Reload: edits during a refresh keep the editor open and permit retry', async t => {
+    const {w,open,doc,bridge} = ui(t);
     await open('A.txt');
     const field = doc.querySelector('textarea');
-    const original = field.value;
+    const hold = pending();
+    const refresh = bridge.refresh;
+    bridge.refresh = () => hold.promise;
     const reload = w.reloadUI();
-    await tick();
-    field.value = 'changed';
+    field.value = 'new text';
     field.dispatchEvent(new w.Event('input'));
-    hold.release({text:'tab one'});
+    hold.release(await refresh());
     await reload;
-    assert.deepEqual(seen,['pauseOutput',100,101]);
-    field.value = original;
-    field.dispatchEvent(new w.Event('input'));
+    assert.equal(field.value,'new text');
+    assert.equal(w.profile.revision,1);
+    Object.values(w.modals).forEach(m => m.close());
+    bridge.refresh = refresh;
     await w.reloadUI();
-    assert.deepEqual(seen.slice(3),['pauseOutput','reload']);
+    assert.equal(w.profile.revision,2);
 });
-test('Reload: a shell exiting during a cancelled reload leaves a working tab and no stale client', async t => {
+test('Reload: simultaneous requests share a single in-place transition', async t => {
     const {w,bridge} = ui(t);
-    await w.focusShellTab(1);
-    for (const client of Object.values(w.term)) client.snapshot = async () => ({text:'contents'});
-    const resumed = [];
-    bridge.action = async (name,state) => {
-        if (name === 'reload') {
-            assert.equal(state.theme,'nord');
-            return false;
-        }
-    };
-    bridge.attach = async id => { resumed.push(id); return id === 100; };
-    await w.themeChanger('nord');
-    assert.deepEqual(resumed,[100,101]);
-    assert.equal(w.currentTerm,0);
-    assert.equal(w.term[1],undefined);
-    assert.equal(w.settings.theme,'tron');
+    const refresh = t.mock.method(bridge,'refresh');
+    await Promise.all([w.reloadUI(),w.reloadUI()]);
+    assert.equal(refresh.mock.callCount(),1);
+    assert.equal(w.profile.revision,2);
 });
+
+// Drive the actual renderer refresh and terminal appearance implementation with
+// an xterm parser. Chromium smoke tests also exercise sizing and the native PTY.
+const firstLine = term => term.buffer.active.getLine(0).translateToString(true);
+const foreground = term => term.buffer.active.getLine(0).getCell(0).getFgColor();
+for (const [name, before, after, read, expected] of [
+    ['ASCII', 'a', 'b', firstLine, 'ab'],
+    ['DEC line drawing', '\x1b(0lq', 'qk', firstLine, '┌──┐'],
+    ['custom tab stops', 'abc\x1bH\r', '\tX', firstLine, 'abcX'],
+    ['saved attributes', '\x1b[31m\x1b7\x1b[32mX', '\x1b8R', foreground, 1],
+    ['alternate screen return color', '\x1b[34m\x1b[?1049h\x1b[32malt', '\x1b[?1049lX', foreground, 4],
+    ['scrollback viewport', '0\r\n1\r\n2\r\n3\r\n4\r\n5', '', term => term.buffer.active.viewportY, 0],
+    ['split SGR', '\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[3;8r\x1b[8;1HBOTTOM\x1b[3',
+        '1mRED\x1b[0m\r\nAFTER\x1b[6n', term => term.buffer.active.getLine(6).translateToString(true),'BOTTOMRED']
+]) {
+    test('Reload: live xterm preserves '+name, async t => {
+        const {w,load,deps} = ui(t);
+        for (const key of ['@xterm/xterm','color']) deps[key] = require(key);
+        deps['@xterm/addon-fit'] = deps['@xterm/addon-webgl'] = {};
+        const {Terminal} = load('terminal');
+        const term = new deps['@xterm/xterm'].Terminal({cols:22,rows:name==='split SGR'?20:4});
+        t.after(() => term.dispose());
+        const replies = [];
+        term.onData(data => replies.push(data));
+        const write = text => new Promise(resolve => term.write(text,resolve));
+        const client = w.term = Object.assign(Object.create(Terminal.prototype),{term,fit:noop});
+        await write(before);
+        if (name === 'scrollback viewport') term.scrollToTop();
+        await w.reloadUI();
+        assert.equal(w.profile.revision,2);
+        assert.equal(w.term,client);
+        assert.equal(term.options.fontFamily,w.theme.terminal.fontFamily);
+        assert.equal(w.Modal.active,undefined);
+        await write(after);
+        assert.equal(read(term),expected);
+        if (name === 'split SGR') {
+            assert.equal(term.buffer.active.getLine(6).getCell(6).getFgColor(),1);
+            assert.equal(term._core.coreService.isCursorHidden,true);
+            assert.equal(term._core.coreMouseService.activeEncoding,'SGR');
+            assert.deepEqual(replies,['\x1b[8;6R']);
+            const titles = [];
+            term.onTitleChange(title => titles.push(title));
+            await write('\x1b[?1049l\x1b]0;partial');
+            await w.reloadUI();
+            await write(' title\x07');
+            assert.deepEqual(titles,['partial title']);
+        }
+    });
+}
+
 test('Media: ranges, end-of-file, replacements and revoked views use the selected revision', async t => {
     const {files,dir} = await textFixture(t,'old');
     const file = path.join(dir,'sample.wav');
     await fsPromises.writeFile(file,'0123456789');
-    await files.list(dir,[]);
+    await files.list(dir);
     const {id} = await files.open(file);
     for (const [header,expected] of [[null,'0123456789'],['bytes=2-4','234'],['bytes=7-','789'],
         ['bytes=-2','89'],['bytes=8-20','89'],['bytes=-12','0123456789']]) {
@@ -1648,7 +1782,7 @@ test('Media: closing a view releases an unread stream and limits read-ahead', as
     const {files,dir} = await textFixture(t,'old');
     const file = path.join(dir,'movie.webm');
     await fsPromises.writeFile(file, Buffer.alloc(4 * 1024 * 1024));
-    await files.list(dir,[]);
+    await files.list(dir);
     const {id} = await files.open(file);
     const response = await files.mediaResponse(id);
     const stream = [...files.media.get(id).streams][0];

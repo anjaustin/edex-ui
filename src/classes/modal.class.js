@@ -105,8 +105,8 @@ class Modal {
             if (stack.length) stack.at(-1).focus();
             else {
                 window.keyboard?.attach();
-                if (opener?.isConnected && opener.closest("#fs_disp_container,#main_shell_tabs")) opener.focus();
-                else window.term?.[window.currentTerm]?.term.focus();
+                if (opener?.isConnected && opener.closest("#fs_disp_container")) opener.focus();
+                else window.term?.term.focus();
                 opener = undefined;
             }
             this.onclose?.();

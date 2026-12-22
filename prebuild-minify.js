@@ -50,15 +50,7 @@ for (const [from, to] of [
 const notices = [];
 for (const dir of [...packages].sort()) {
     const {name,version,license} = JSON.parse(fs.readFileSync(path.join(dir,"package.json")));
-    let file = fs.readdirSync(dir).find(f => /^licen[cs]e(\.(txt|md))?$/i.test(f));
-    if (!file && name === "@xterm/addon-serialize" && version === "0.14.0" && license === "MIT") {
-        // Published without LICENSE. SerializeAddon.ts credits the same
-        // 2019 xterm.js authors as the sibling fit addon's MIT notice.
-        const source = fs.readFileSync(path.join(dir,"src/SerializeAddon.ts"),"utf8");
-        if (source.includes("Copyright (c) 2019 The xterm.js authors.") && source.includes("@license MIT")) {
-            file = "../addon-fit/LICENSE";
-        }
-    }
+    const file = fs.readdirSync(dir).find(f => /^licen[cs]e(\.(txt|md))?$/i.test(f));
     if (!file) throw Error(`Missing license for ${name}@${version}`);
     const text = fs.readFileSync(path.join(dir,file),"utf8").trim();
     if (!text) throw Error(`Empty license for ${name}@${version}`);

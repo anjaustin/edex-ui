@@ -10,8 +10,7 @@ const { atomicWrite } = require("./files");
 const parseJSON = bytes => JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
 
 const shortcuts = [
-    ["Ctrl+Shift+C", "COPY"], ["Ctrl+Shift+V", "PASTE"], ["Ctrl+Tab", "NEXT_TAB"],
-    ["Ctrl+Shift+Tab", "PREVIOUS_TAB"], ["Ctrl+X", "TAB_X"], ["Ctrl+Shift+S", "SETTINGS"],
+    ["Ctrl+Shift+C", "COPY"], ["Ctrl+Shift+V", "PASTE"], ["Ctrl+Shift+S", "SETTINGS"],
     ["Ctrl+Shift+K", "SHORTCUTS"], ["Ctrl+Shift+F", "FUZZY_SEARCH"], ["Ctrl+Shift+L", "FS_LIST_VIEW"],
     ["Ctrl+Shift+H", "FS_DOTFILES"], ["Ctrl+Shift+P", "KB_PASSMODE"], ["Ctrl+Shift+I", "DEV_DEBUG"],
     ["Ctrl+Shift+F5", "DEV_RELOAD"]
@@ -20,7 +19,8 @@ shortcuts.push({ type: "shell", trigger: "Ctrl+Shift+Alt+Space", action: "neofet
 
 function defaults(dir) {
     return {
-        shell: process.platform === "win32" ? "powershell.exe" : "bash", shellArgs: [], cwd: dir,
+        shell: process.platform === "win32" ? "powershell.exe" : "bash",
+        shellArgs: process.platform === "win32" ? [] : ["--login"], cwd: dir,
         keyboard: "en-US", theme: "tron", termFontSize: 15, audio: true, audioVolume: 1,
         disableFeedbackAudio: false, clockHours: 24, pingAddr: "1.1.1.1", nointro: false,
         nocursor: false, forceFullscreen: true, allowWindowed: false, keepGeometry: true,
@@ -33,6 +33,7 @@ function validateSettings(settings, dir) {
     if (!settings || Array.isArray(settings) || typeof settings !== "object") throw Error("Invalid settings");
     const base = defaults(dir);
     const value = { ...base, ...settings };
+    if (!Object.hasOwn(settings, "shellArgs") && value.shell !== base.shell) value.shellArgs = [];
     // Migrate legacy text fields without executing a shell or expanding variables.
     if (typeof value.shellArgs === "string" && process.platform !== "win32") {
         value.shellArgs = parse(value.shellArgs, key => "$" + key);
@@ -99,6 +100,7 @@ class Profile {
         this.shortcutsFile = path.join(dir, "shortcuts.json");
         this.state = path.join(dir, "lastWindowState.json");
         this.warnings = [];
+        this.revision = 0;
     }
     async read(file, fallback) {
         let handle;
@@ -167,6 +169,21 @@ class Profile {
         return values;
     }
     async load() {
+        if (this.loading || this.publishing) throw Error("Settings are busy. Retry reload.");
+        // Invalidate drafts before any await. A failed refresh must not allow a
+        // draft to use revision data from a partially loaded profile.
+        this.loading = true;
+        this.revision++;
+        try {
+            return await this.readProfile();
+        } catch (error) {
+            this.invalidSettings = true;
+            throw error;
+        } finally {
+            this.loading = false;
+        }
+    }
+    async readProfile() {
         await fs.mkdir(this.dir, {recursive: true});
         const [layouts, themes, fonts] = await Promise.all([
             this.assets("keyboards", validLayout), this.assets("themes", validTheme), this.assets("fonts")
@@ -187,6 +204,7 @@ class Profile {
             ["app", "shell"].includes(key?.type) && typeof key.trigger === "string" && typeof key.action === "string" &&
             typeof key.enabled === "boolean" && (key.linebreak == null || typeof key.linebreak === "boolean")) : shortcuts;
         if (!Array.isArray(keys) || keys.length !== this.shortcuts.length) this.warnings.push("Invalid entries in shortcuts.json were ignored.");
+        this.shortcuts = this.shortcuts.filter(key => key.type !== "app" || !/^(?:TAB_[X1-5]|NEXT_TAB|PREVIOUS_TAB)$/.test(key.action));
         this.fullscreen = (await this.read(this.state, {useFullscreen: true}))?.useFullscreen !== false;
         if (!this.layouts[this.settings.keyboard]) this.settings.keyboard = "en-US";
         if (!this.themes[this.settings.theme]) this.settings.theme = "tron";
@@ -197,17 +215,31 @@ class Profile {
         this.stateStat = await atomicWrite(this.state, text, this.stateStat, this.stateBytes);
         this.stateBytes = text;
     }
-    async save(settings) {
+    async save(settings, revision = this.revision) {
+        const check = () => {
+            if (this.loading || this.publishing || revision !== this.revision) {
+                throw Error("Settings changed. Reload before saving.");
+            }
+        };
+        check();
         if (this.invalidSettings) throw Error("Correct settings.json in an external editor and reload before saving.");
-        const value = validateSettings(settings, this.dir);
+        const {stat, original} = this;
+        const value = validateSettings(structuredClone(settings), this.dir);
         if (!this.layouts[value.keyboard] || !this.themes[value.theme]) throw Error("Unknown theme or layout");
         if (!(await fs.stat(value.cwd)).isDirectory()) throw Error("Choose an existing directory");
         await require("which")(value.shell);
         const text = JSON.stringify(value, null, 4);
-        this.stat = await atomicWrite(this.config, text, this.stat, this.original);
-        this.original = text;
-        this.settings = value;
-        return value;
+        check();
+        this.publishing = true;
+        try {
+            this.stat = await atomicWrite(this.config, text, stat, original);
+            this.original = text;
+            this.settings = value;
+            this.revision++;
+            return value;
+        } finally {
+            this.publishing = false;
+        }
     }
 }
 

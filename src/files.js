@@ -158,6 +158,13 @@ async function listDirectory(dir, io = fs, cancelled = () => false) {
     return entries.filter(Boolean);
 }
 
+function normalizeMounts(devices, platform = process.platform) {
+    if (platform !== "win32") return devices;
+    // Win32_LogicalDisk.Caption is "D:", a drive-relative path. Register
+    // the very same absolute root that the picker will request.
+    return devices.map(d => /^[a-z]:$/i.test(d.mount) ? {...d, mount: d.mount + "\\"} : d);
+}
+
 class Files {
     constructor(profile, notify) {
         this.profile = profile;
@@ -183,11 +190,10 @@ class Files {
         this.directory = null;
     }
 
-    async list(dir, sessions, activeId) {
+    async list(dir, shellCwd) {
         if (typeof dir !== "string" || !path.isAbsolute(dir)) throw Error("Invalid directory");
         const current = this.directory;
-        const owner = sessions.find(s => s.id === activeId);
-        if (dir !== this.profile && !sessions.some(s => s.cwd === dir || s.browsing === dir) && !this.mounts.has(dir) &&
+        if (dir !== this.profile && dir !== shellCwd && !this.mounts.has(dir) &&
             !(current && (dir === current || dir === path.dirname(current))) &&
             this.entries.get(dir)?.category !== "dir") throw Error("Directory is no longer selected");
         const generation = ++this.generation;
@@ -224,7 +230,6 @@ class Files {
         if (stale()) return [];
         listing = false;
         if (dirty) refresh();
-        if (owner?.detached || owner?.fallback) owner.browsing = dir;
         for (const row of rows) {
             if (dir === this.profile) {
                 const special = { "settings.json": "settings", "shortcuts.json": "shortcuts",
@@ -342,4 +347,4 @@ class Files {
     }
 }
 
-module.exports = { Files, atomicWrite, listDirectory };
+module.exports = { Files, atomicWrite, listDirectory, normalizeMounts };

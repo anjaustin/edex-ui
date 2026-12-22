@@ -41751,6 +41751,8 @@ var createParticles = function(){
 
     if(this.hexGrid){
         this.scene.remove(this.hexGrid);
+        this.hexGrid.geometry.dispose();
+        this.hexGrid.material.dispose();
     }
 
     var pointVertexShader = [

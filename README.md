@@ -39,7 +39,7 @@ Click the banner below and sign up to **Bytes**, the only newsletter cool enough
 [![Bytes by UI.dev](media/sponsor-uidev-bytes.jpg)](https://ui.dev/bytes/?r=gabriel)
 
 ## Features
-- Fully featured terminal emulator with tabs, colors, mouse events, and support for `curses` and `curses`-like applications.
+- One terminal with colors, mouse events, and support for `curses` applications.
 - Real-time system (CPU, RAM, swap, processes) and network (GeoIP, active connections, transfer rates) monitoring.
 - Full support for touch-enabled displays, including an on-screen keyboard.
 - Directory viewer that follows the CWD (current working directory) of the terminal.
@@ -71,7 +71,7 @@ The upstream project is archived. Its [issue tracker](https://github.com/GitSqua
 #### Can you disable the keyboard/the filesystem display?
 You can't disable them (yet) but you can hide them. See the `tron-notype` theme.
 #### Why does the file browser say "DETACHED"?
-On Linux and macOS, eDEX follows the working directory of each shell. On Windows, or when the working directory is unavailable, you can still browse folders independently and use Shift+click to insert paths into the terminal.
+On Linux and macOS the file browser follows changes to the shell's working directory when available. Opening a folder, parent or drive browses it independently on every platform. A plain click on a symbolic link or special file shows a warning. Shift+click or **Insert path** in file search sends the quoted path to the foreground program without pressing Enter.
 #### Can this run on a Raspberry Pi / ARM device?
 The build workflow targets Linux arm64. Raspberry Pi hardware needs separate testing.
 #### Is this repo actively maintained?
@@ -117,7 +117,7 @@ npm run smoke
 npm start
 ```
 
-`npm test` runs the regression suite. `npm run smoke` needs a graphical session. It launches a hidden Electron window with a temporary profile and real shell processes, checks the bundled interface and removes the test profile on exit. `npm start` skips the intro and uses the normal profile.
+`npm test` runs the regression suite. `npm run smoke` needs a graphical session. It launches an isolated Electron test window with a temporary profile, measures the single native PTY and terminal view through shutdown, and removes the profile on exit. `npm start` skips the intro and uses the normal profile.
 
 After bundling, these checks can also run individually:
 
@@ -131,27 +131,33 @@ node test-support/run-smoke.cjs --immediate-exit
 
 `--themes` loads every bundled theme and keyboard. `--video` records a small local test pattern and checks playback and fullscreen controls. `--disable-webgl` exercises the Canvas 2D globe; `--require-webgl` requires the original WebGL renderer. On headless Linux, use `xvfb-run -a` with a working Chromium sandbox.
 
-`--invalid-profile` checks startup with unavailable shell and directory paths, then retries with corrected settings. `--cancel-reload` tests saving a pending edit and resuming terminal output after cancelling a reload. It also checks both “Keep editing” and “Discard” when closing the window. `--immediate-exit` tests a shell that exits during startup.
+`--invalid-profile` checks startup with unavailable shell and directory paths, then retries with corrected settings. `--cancel-reload` checks the dirty editor guard, refresh after saving, and both “Keep editing” and “Discard” when closing the window. `--immediate-exit` checks a clean exit during startup. `--failed-exit` checks that the app displays a nonzero status and releases the terminal.
+
+On macOS, `--audit` checks password-mode pixels, Dvorak shortcuts, settings conflicts, duplicate shell requests and output during refresh. `--crash` and `--replace-document` check PTY teardown after renderer loss and full navigation. On Unix, `--ignore-hup` tests shutdown with a shell that ignores hangup, and `--dash` requires `/bin/dash`.
 
 See the [macOS graphics measurements](test-support/graphics.md) and [process sampling and display checks](test-support/sampling.md) for the rendering paths, CPU comparisons and measurement limits on Apple silicon.
 
 #### Local settings
 
-Use **Ctrl+Shift+S** for settings and **Ctrl+Shift+K** for shortcuts. Shell arguments are a JSON array of strings; environment variables are a JSON object of strings. Settings that affect shell creation take effect after a restart. Changing themes keeps the shells alive and recreates the terminal views. The old `port` and `experimentalFeatures` settings are ignored.
+Use **Ctrl+Shift+S** for settings and **Ctrl+Shift+K** for shortcuts. Shell arguments are a JSON array of strings; `[]` passes no arguments. The default Bash profile uses `["--login"]`. The shell inherits the app environment plus the string values in `env`. Changes to the shell, its arguments, environment, initial directory and window startup settings require a restart.
+
+The app starts one shell after its view is ready. **Reload UI** refreshes the profile, keyboard and appearance in place, preserving the terminal, scrollback and running program. Shell exit disposes the view; closing the window or losing its renderer terminates the PTY. Legacy shortcuts for opening or selecting tabs are ignored without rewriting `shortcuts.json`. The old `port` and `experimentalFeatures` settings are ignored.
 
 External probes are off by default. `onlineServices` enables the configured TCP connectivity check and public IP lookup at myexternalip.com. For local geolocation, supply a licensed `geoIPcache/GeoLite2-City.mmdb` in your profile. The application no longer downloads the database. Profiles retain edited themes, keyboard layouts and fonts across launches.
 
 New installations use Rajdhani Light and Medium for legacy United Sans references. Locally licensed United Sans files in the profile's `fonts` directory still take precedence. Terminal fonts are unchanged. See the [font credits](src/assets/licenses/fonts.txt), [globe licenses](src/assets/licenses/globe.txt) and [icon credits](src/assets/icons/NOTICES.txt). Bundling creates `src/dist/NOTICES.txt` for the browser dependencies.
 
-If a settings file fails validation, eDEX keeps the original and loads defaults. Correct the file in an external editor and reload before saving settings. If the configured shell or working directory no longer exists, correct the path in the profile shown by the startup error.
+If a settings file fails validation, eDEX keeps the original and loads defaults. Correct the file in an external editor and reload before saving settings. If another editor changes settings while you are editing, save a copy of your draft separately, close it, and reload before merging. If the configured shell or working directory no longer exists, correct the path in the profile shown by the startup error.
 
 The editor accepts UTF-8 text up to 8 MiB. It refuses multiple hard links and edits with mixed line endings. The editor and Settings check the displaced file and the published bytes. A competing write can make your edit briefly visible before a rollback. If recovery is uncertain, the error gives the location of the retained copy. Preserve both versions and reopen the file before merging. This cannot lock out writers that keep old file descriptors open. Use Ctrl+click to open files externally, including on filesystems without safe replacement support. Shift+click inserts a quoted path.
 
-Password mode stays on through a UI reload or theme change until you turn it off or exit the app. A reload during an unfinished terminal control string can be deferred; retry after output resumes. On Apple Silicon, `N/A` means the monitor cannot distinguish a CPU frequency measurement from a fallback value.
+**Ctrl+Shift+P** suppresses keyboard highlights and typing feedback through refreshes and theme changes. The foreground program still controls terminal echo. On Apple Silicon, `N/A` means the monitor cannot distinguish a CPU frequency measurement from a fallback value.
 
 #### Building
 
-`npm run build` bundles the renderer and builds for the host OS under `dist/`. The target-specific commands are `npm run build-linux`, `npm run build-darwin` (both Mac architectures) and `npm run build-windows`. Publishing is disabled. A local build does not establish release signing or notarization.
+From a Git checkout, `npm run build` creates a fresh directory under `dist/builds/`. The target-specific commands are `npm run build-linux`, `npm run build-darwin` (both Mac architectures) and `npm run build-windows`. Append `-- --dir` for unpacked applications. Publishing is disabled. A local build does not establish release signing or notarization.
+
+Each `app.asar` contains `src/dist/source.json` with the commit, local change flag and SHA-256 of build inputs. The builder verifies the archives against this checkout before writing `verified.json` with digests of the archives, executables, native binaries and any installers. Use the directory printed at the end of that build. The commands below default to the verified build for the requested platform and architecture, recorded in `dist/verified-<platform>-<arch>.json`. They recheck the inputs and recorded digests. Older files directly under `dist/` have no such provenance.
 
 After a host build, verify the packaged resources, dependency versions and native binaries, then exercise the packaged code in Electron:
 
@@ -160,13 +166,13 @@ node test-support/verify-package.cjs
 node test-support/run-smoke.cjs --packaged --intro
 ```
 
-On macOS and Linux, `node test-support/packaged.cjs` separately launches the built executable, checks a terminal cursor-position reply from a real shell and verifies a clean exit. To test a Linux AppImage without FUSE, pass the architecture and image path, for example `node test-support/packaged.cjs x64 dist/eDEX-UI-Linux-x86_64.AppImage`.
+On macOS and Linux, `node test-support/packaged.cjs` separately launches the built executable, checks a terminal cursor-position reply from a real shell and verifies a clean exit. To test a Linux AppImage without FUSE, pass the architecture and the image path from the verified build directory.
 
-To check the contents of the AppImage itself on Linux, from a build directory with a single image and no existing `squashfs-root`:
+To check the contents of the AppImage itself on Linux, set `BUILD` to the directory printed by the build. From the repository root, with no existing `squashfs-root`, run the following (replace `x64` with `arm64` for ARM):
 
 ```sh
-dist/*.AppImage --appimage-extract
-node test-support/verify-package.cjs linux "$(node -p process.arch)" squashfs-root/resources/app.asar
+"$BUILD"/*.AppImage --appimage-extract
+node test-support/verify-package.cjs linux x64 squashfs-root/resources/app.asar
 EDEX_TEST_ARCHIVE=squashfs-root/resources/app.asar node test-support/run-smoke.cjs --intro
 ```
 

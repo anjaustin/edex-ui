@@ -46,36 +46,45 @@ jobs:
         run: |
           xvfb-run -a npm run smoke -- --video --cancel-reload --invalid-profile
           xvfb-run -a node test-support/run-smoke.cjs --immediate-exit
+          xvfb-run -a node test-support/run-smoke.cjs --failed-exit
+          xvfb-run -a node test-support/run-smoke.cjs --dash
+          xvfb-run -a node test-support/run-smoke.cjs --ignore-hup
       - if: runner.os != 'Linux'
         run: |
           npm run smoke -- --video --cancel-reload --invalid-profile
           node test-support/run-smoke.cjs --immediate-exit
+          node test-support/run-smoke.cjs --failed-exit
       - if: matrix.os == 'macos-15'
         run: |
           node test-support/run-smoke.cjs --themes
           node test-support/run-smoke.cjs --disable-webgl
-      - run: npm run build -- --${{ matrix.target }} --${{ matrix.arch }}
+          node test-support/run-smoke.cjs --audit
+          node test-support/run-smoke.cjs --crash
+          node test-support/run-smoke.cjs --replace-document
+      - id: package
+        run: npm run build -- --${{ matrix.target }} --${{ matrix.arch }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - run: node test-support/verify-package.cjs
       - if: runner.os == 'Linux'
         run: |
-          dist/*.AppImage --appimage-extract > /dev/null
+          ${{ steps.package.outputs.directory }}/*.AppImage --appimage-extract > /dev/null
           node test-support/verify-package.cjs linux ${{ matrix.arch }} squashfs-root/resources/app.asar
           grep -Fx 'StartupWMClass=com.edex.ui' squashfs-root/com.edex.ui.desktop
-          xvfb-run -a node test-support/packaged.cjs ${{ matrix.arch }} dist/*.AppImage
+          xvfb-run -a node test-support/packaged.cjs ${{ matrix.arch }} ${{ steps.package.outputs.directory }}/*.AppImage
           EDEX_TEST_ARCHIVE=squashfs-root/resources/app.asar xvfb-run -a node test-support/run-smoke.cjs --intro
       - if: runner.os != 'Linux'
         run: node test-support/run-smoke.cjs --packaged --intro
       - if: runner.os == 'macOS'
         run: |
-          hdiutil verify -quiet dist/eDEX-UI-macOS-${{ matrix.arch }}.dmg
+          hdiutil verify -quiet ${{ steps.package.outputs.directory }}/eDEX-UI-macOS-${{ matrix.arch }}.dmg
           node test-support/packaged.cjs ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eDEX-UI-${{ matrix.target }}-${{ matrix.arch }}
           path: |
-            dist/*.AppImage
-            dist/*.dmg
-            dist/*.exe
+            ${{ steps.package.outputs.directory }}/*.AppImage
+            ${{ steps.package.outputs.directory }}/*.dmg
+            ${{ steps.package.outputs.directory }}/*.exe
+            ${{ steps.package.outputs.directory }}/verified.json
           if-no-files-found: error
