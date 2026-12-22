@@ -87,6 +87,15 @@
 }
 
 @media (aspect-ratio: 5/4), (aspect-ratio: 4/3) {
+    section.mod_column :is(#mod_toplist, #mod_netstat_inner, #mod_globe_innercontainer,
+        #mod_conninfo_innercontainer) > h1:first-child > i {
+        display: none;
+    }
+    section.mod_column :is(#mod_globe_innercontainer, #mod_conninfo_innercontainer) > h2 {
+        font-size: 0;
+        letter-spacing: 0;
+        column-gap: 0;
+    }
     section#filesystem {
         display: none;
     }

@@ -130,10 +130,21 @@ async function run() {
     assert.equal(await js("document.querySelectorAll('#keyboard .keyboard_key').length"), 65);
     assert.equal(await js("document.querySelectorAll('link[rel=stylesheet]:not([disabled])').length === [...document.querySelectorAll('link[rel=stylesheet]')].filter(l => l.sheet).length"), true);
     assert.equal(await js("[...document.fonts].filter(f => f.status !== 'loaded').length"), 0);
+    assert.equal(await js(`document.querySelectorAll("#main_shell_tabs [role=button][tabindex='0']").length`),5);
+    assert.ok(await js(`document.querySelectorAll("#fs_disp_container [role=button][tabindex='0']").length`));
     await js("Promise.all([focusShellTab(1),focusShellTab(2)])");
     const ids = await js("Object.values(term).map(t => t.id)");
     assert.equal(new Set(ids).size, 3);
     assert.equal(await js("currentTerm"), 2);
+    for (const [slot,key] of [[0,"Enter"],[2," "]]) {
+        await js(`(() => {
+            const tab = document.querySelector("#shell_tab${slot}");
+            tab.focus();
+            tab.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key)},bubbles:true,cancelable:true}));
+        })()`);
+        assert.equal(await js("currentTerm"),slot);
+        assert.equal(await js(`document.querySelector("#shell_tab${slot}").getAttribute("aria-pressed")`),"true");
+    }
     const fits = await js(`(() => {
         const pre = document.querySelector("#terminal2");
         const screen = pre.querySelector(".xterm-screen");
@@ -180,6 +191,7 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(cwd, "A.txt"), "utf8"), "original A");
     assert.equal(fs.readFileSync(path.join(cwd, "B.txt"), "utf8"), "\r\n&amp; original B\r\nedited\r\n");
     if (process.argv.includes("--cancel-reload")) {
+        assert.equal(await js("keyboard.togglePasswordMode()"),"true");
         // Model an edit arriving after the terminal snapshot but before
         // navigation commits. Exercise Electron's native "Keep editing" path.
         const prompt = dialog.showMessageBoxSync;
@@ -210,6 +222,7 @@ async function run() {
             wc.reload = reload;
         }
         assert.equal(await js("document.querySelector('.modal_popup textarea').value"),"late edit");
+        assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
         await js(`document.querySelector(".modal_popup textarea").parentElement.querySelector("button").click()`);
         await wait("!fsDisp.dirty.size");
         assert.equal(fs.readFileSync(path.join(cwd,"A.txt"),"utf8"),"late edit");
@@ -220,6 +233,8 @@ async function run() {
         await loaded;
         await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length === 2");
         assert.equal(await js("settings.theme"),"tron");
+        assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
+        assert.equal(await js("keyboard.togglePasswordMode()"),"false");
         await wait(`${screen(2)}.includes("CANCEL-ready")`);
         console.log("Cancelled reload preserved the editor, resumed terminal output and allowed a clean retry with the original theme");
     }
@@ -323,6 +338,8 @@ async function run() {
     await js("Object.values(modals).forEach(m => m.close())");
     console.log("Local document loaded and rendered");
     await js("openSettings().then(() => writeSettingsFile())");
+    assert.equal(await js(`document.activeElement.closest('[role=dialog]')?.contains(document.querySelector("#settingsEditor"))
+        && !keyboard.linkedToTerm`),true);
     const saved = JSON.parse(fs.readFileSync(path.join(root, "settings.json")));
     assert.equal(saved.audioVolume, 0);
     assert.deepEqual(saved.env, {EDEX_SMOKE: "ready"});
@@ -332,6 +349,7 @@ async function run() {
         Number(document.querySelector("#mod_cpuinfo_tasks")?.textContent) > 0 &&
         document.querySelectorAll("#mod_toplist_table tr").length && mods.globe.globe`);
     assert.equal(await js(`document.querySelectorAll("#mod_toplist_table tr").length <= 5`), true);
+    assert.equal(await js("typeof window.FLYNNCOMM?.Globe"), "function");
     const renderer = await js(`(() => {
         const canvas = mods.globe.globe.domElement;
         if (!canvas.width || !canvas.height) return null;
@@ -342,6 +360,45 @@ async function run() {
     assert.ok(renderer, "World view failed to render");
     if (process.argv.includes("--disable-webgl")) assert.equal(renderer, "Canvas 2D");
     if (process.argv.includes("--require-webgl")) assert.equal(renderer, "WebGL");
+    if (renderer === "WebGL") {
+        assert.equal(await js("mods.globe.globe instanceof window.FLYNNCOMM.Globe"), true);
+        assert.equal(await js(`(() => {
+            const globe = mods.globe.globe;
+            const color = globe.markerColor;
+            const first = globe.addMarker(0, 0, "");
+            const second = globe.addMarker(0, 30, "", true);
+            // Actually draw the labels and links. With a zero-width label,
+            // THREE's sprite renderer initializes its shared fallback texture.
+            globe.tick();
+            globe.setMarkerColor("#ff0088");
+            const third = globe.addMarker(0, 60, "");
+            globe.tick();
+            globe.setMarkerColor(color);
+            for (const marker of [first, second, third]) marker.remove();
+            const texture = first.marker.material.map;
+            return !!texture && texture === second.marker.material.map && texture !== third.marker.material.map &&
+                !texture.__webglInit && !third.marker.material.map.__webglInit && !second.lines.length;
+        })()`), true, "FLYNNCOMM markers must share a texture until their color changes");
+        const resources = await js(`(() => {
+            const globe = mods.globe.globe;
+            globe.tick();
+            const state = () => [globe.pins.length, globe.quadtree.getCount(),
+                globe.renderer.info.memory.geometries, globe.renderer.info.memory.textures];
+            const readings = [state()];
+            for (let i=0; i<3; i++) {
+                const batch = Array.from({length:100}, (_,k) => globe.addPin(k-50,k,""));
+                globe.tick();
+                if (globe.quadtree.getCount() !== 100 || globe.renderer.info.memory.geometries !== readings[0][2]+100)
+                    throw Error("The test pins were not rendered and indexed");
+                for (const pin of batch) { pin.remove(); pin.remove(); }
+                globe.tick();
+                readings.push(state());
+            }
+            return readings;
+        })()`);
+        console.log("WebGL pins, indexed objects, geometries and textures:",resources);
+        for (const counts of resources) assert.deepEqual(counts,resources[0]);
+    }
     await js(`document.getElementById("mod_toplist").click()`);
     await wait(`document.querySelectorAll("#processList tr").length > 0`);
     assert.equal(await js(`Array.from(document.querySelectorAll("#processList tr")).every(row =>
@@ -362,7 +419,7 @@ async function run() {
     await wait(`!document.getElementById("processList")`);
     await wait(`!mods.toplist.currentlyUpdating && !mods.toplist.details && document.querySelector("#mod_toplist_table tr")`);
     console.log("Task count and top rows matched the full process table; PID sort and dashboard return passed");
-    console.log(`Editor, settings, CPU, process list and ${renderer} globe passed`);
+    console.log(`Editor, settings, CPU, process list and FLYNNCOMM Globe (${renderer}) passed`);
     const large = path.join(cwd, "large");
     fs.mkdirSync(large);
     for (let i = 0; i < 1000; i++) write(`large/item-${String(i).padStart(4, "0")}.unknown`, "");
@@ -384,23 +441,31 @@ async function run() {
     // a theme change. Check both buffers, including the original scrollback.
     const alternate = `term[2].term.buffer.active.type === "alternate" && ${screen(2)}.includes("ALT-ready")`;
     if (!windows) {
-        const command = String.raw`printf '\033[?1049h\033[2J\033[HALT-%s' "$EDEX_SMOKE"; IFS= read -r answer; printf '\033[?1049lKEYS-%s\n' "$answer"`;
+        const command = String.raw`stty -echo -icanon; printf '\033[?1049h\033[2J\033[?25l\033[3;8r\033[3;1HALT-%s\033[8;1HBOTTOM\033[3' "$EDEX_SMOKE"; IFS= read -r answer; printf '1mRED\033[0m\r\nAFTER\033[6n'; IFS= read -r -t 10 -d R row; printf '%sR' "$row" > position; IFS= read -r done; printf '\033[?1049l\033[?25hKEYS-%s\n' "$answer"; stty sane`;
         await js(`term[2].writelr(${JSON.stringify(command)})`);
-        await wait(alternate);
+        await wait(`${alternate} && ${screen(2)}.includes("BOTTOM")`);
     }
+    await js("keyboard.togglePasswordMode()");
     const load = new Promise(resolve => wc.once("did-finish-load", resolve));
     await js(`void themeChanger(Object.keys(profile.themes).find(t => t !== settings.theme))`);
     await load;
     await wait("window.term?.[2]?.cwd && window.fsDisp?.cwd.length");
     assert.deepEqual(await js("Object.values(term).map(t => t.id)"), [ids[0], ids[2]]);
     assert.equal(await js("currentTerm"), 2);
+    assert.equal(await js("keyboard.container.dataset.passwordMode"),"true");
+    await js("keyboard.togglePasswordMode()");
     if (!windows) {
         await wait(alternate);
+        assert.equal(await js("term[2].term._core.coreService.isCursorHidden"),true);
         await js(`for (const key of [document.querySelector('#keyboard [data-cmd="o"]'),
                     document.querySelector('#keyboard [data-cmd="k"]'), document.querySelector(".keyboard_enter")]) {
             key.dispatchEvent(new MouseEvent("mousedown", {bubbles:true, cancelable:true}));
             key.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
         }`);
+        await wait(`${screen(2)}.includes("BOTTOMRED") && ${screen(2)}.includes("AFTER") &&
+            fsDisp.cwd.some(row => row.name === "position" && row.size > 0)`);
+        assert.equal(fs.readFileSync(path.join(cwd,"position"),"utf8"),"\x1b[8;6R");
+        await js(`term[2].writelr("finish")`);
         await wait(`term[2].term.buffer.active.type === "normal" && ${screen(2)}.includes("KEYS-ok")`);
         console.log("Alternate screen restored and on-screen keyboard input returned to the waiting shell");
         await wait(`${screen(0)}.includes("FLOW-ready")`);
@@ -412,7 +477,38 @@ async function run() {
     await wait(`${screen(2)}.includes("RELOAD-ready")`);
     console.log("Theme reload retained sessions, active tab and terminal contents");
     if (process.argv.includes("--themes")) {
-        const themes = await js("Object.keys(profile.themes)");
+        wc.setBackgroundThrottling(false);
+        win.setAspectRatio(0);
+        // The new viewport is readable before Chromium delivers the resize
+        // event. Sample the next rendered frame after the fit handlers run.
+        const resize = async (width,height) => {
+            await js(`window.smokeSized = new Promise(resolve => {
+                if (innerWidth === ${width} && innerHeight === ${height}) resolve();
+                else window.addEventListener("resize", () => requestAnimationFrame(() => resolve()), {once:true});
+            }); void 0`);
+            win.setContentSize(width,height);
+            await js("window.smokeSized");
+        };
+        await resize(1280,720);
+        const checkBounds = async (width,height) => {
+            await wait(`innerWidth === ${width} && innerHeight === ${height} && document.fonts.status === "loaded" &&
+                getComputedStyle(document.querySelector("#keyboard")).opacity === "1"`);
+            const misses = await js(`(() => {
+                const panel = document.querySelector("#main_shell_innercontainer").getBoundingClientRect();
+                const view = document.querySelector("pre.active .xterm-screen").getBoundingClientRect();
+                const errors = [];
+                if (view.top < panel.top || view.bottom > panel.bottom || view.left < panel.left || view.right > panel.right)
+                    errors.push("terminal overflow");
+                for (const key of document.querySelectorAll("#keyboard .keyboard_key")) {
+                    const r = key.getBoundingClientRect();
+                    if (r.width && r.height && !key.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))
+                        errors.push(key.dataset.cmd);
+                }
+                return errors;
+            })()`);
+            assert.deepEqual(misses,[],`${await js("settings.theme + ' ' + settings.keyboard")} ${width}×${height}: ${JSON.stringify(misses)}`);
+        };
+        const themes = await js("Object.keys(profile.themes).filter(name => name !== 'tron').concat('tron')");
         for (const name of themes) {
             const loaded = new Promise(resolve => wc.once("did-finish-load", resolve));
             await js(`void themeChanger(${JSON.stringify(name)})`);
@@ -426,14 +522,35 @@ async function run() {
                 [...document.fonts].every(face => face.status === "loaded")`),true,name);
             await wait(`${screen(2)}.includes("RELOAD-ready")`);
             if (name === "tron-fulltype") assert.equal(await js("fsDisp.filesContainer.childElementCount"),0);
+            await checkBounds(1280,720);
+            if (name === "tron-typeleft") {
+                await resize(1024,768);
+                await checkBounds(1024,768);
+                await resize(1280,720);
+            }
         }
+        assert.equal(await js("settings.theme"),"tron");
         const layouts = await js("Object.keys(profile.layouts)");
-        for (const name of layouts) {
+        for (const [width,height] of [[1024,768],[1024,767],[1280,1023],[1280,720]]) {
+            await resize(width,height);
+            await checkBounds(width,height);
+            for (const name of layouts) {
+                assert.equal(await js(`(() => {
+                    const name = ${JSON.stringify(name)};
+                    remakeKeyboard(name);
+                    return document.querySelectorAll('#keyboard .keyboard_key').length === Object.values(profile.layouts[name]).flat().length;
+                })()`),true,name);
+                await checkBounds(width,height);
+            }
             assert.equal(await js(`(() => {
-                const name = ${JSON.stringify(name)};
-                remakeKeyboard(name);
-                return document.querySelectorAll('#keyboard .keyboard_key').length === Object.values(profile.layouts[name]).flat().length;
-            })()`),true,name);
+                const title = document.querySelector("#mod_conninfo h1"), value = title.querySelector("i");
+                value.textContent = "UP 12.00 DOWN 3.00 MB/s";
+                if (getComputedStyle(value).opacity === "0") return innerWidth * 3 === innerHeight * 4;
+                const range = document.createRange();
+                range.selectNodeContents(title.firstChild);
+                const a = range.getBoundingClientRect(), b = value.getBoundingClientRect();
+                return a.width > 0 && b.width > 0 && (a.right <= b.left || a.bottom <= b.top);
+            })()`),true,`Traffic title and rate at ${width}×${height}`);
         }
         console.log(`Loaded ${themes.length} themes and rebuilt ${layouts.length} keyboards in Chromium`);
     }

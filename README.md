@@ -2,25 +2,12 @@
   <br>
   <img alt="Logo" src="media/logo.png">
   <br><br>
-  <a href="https://lgtm.com/projects/g/GitSquared/edex-ui/context:javascript"><img alt="undefined" src="https://img.shields.io/lgtm/grade/javascript/g/GitSquared/edex-ui.svg?logo=lgtm&logoWidth=18"/></a>
-  <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/latest"><img alt="undefined" src="https://img.shields.io/github/release/GitSquared/edex-ui.svg?style=popout"></a>
-  <a href="#featured-in"><img alt="undefined" src="https://img.shields.io/github/downloads/GitSquared/edex-ui/total.svg?style=popout"></a>
-  <a href="https://github.com/GitSquared/edex-ui/blob/master/LICENSE"><img alt="undefined" src="https://img.shields.io/github/license/GitSquared/edex-ui.svg?style=popout"></a>
-  <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Windows.exe" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/Windows/?color=blue&icon=windows&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-macOS.dmg" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/macOS/?color=grey&icon=apple&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Linux-x86_64.AppImage" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/Linux64/?color=orange&icon=terminal&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Linux-arm64-AppImage" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/LinuxArm64/?color=orange&icon=terminal&label"></a>
-  <a href="https://aur.archlinux.org/packages/edex-ui" target="_blank"><img alt="undefined" src="https://badgen.net/badge/AUR/Package/cyan"></a>
-  <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8"><strong><i>(Project archived oct. 18th 2021)</i></strong></a>
-  <br><br><br>
+  <a href="#starting-from-source">Build from source</a> · <a href="LICENSE">GPLv3</a>
 </p>
 
 eDEX-UI is a fullscreen, cross-platform terminal emulator and system monitor that looks and feels like a sci-fi computer interface.
 
-**Development build:** The download badges link to the archived upstream release. To use the changes in this checkout, [build from source](#starting-from-source).
+**Development build:** [anjaustin/edex-ui](https://github.com/anjaustin/edex-ui) continues Gabriel Saillard’s [archived project](https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8). This fork has no approved binary release or update feed. [Build from source](#starting-from-source) to try these changes.
 
 ---
 
@@ -78,9 +65,7 @@ _Editing eDEX-UI source code with `nvim` on eDEX-UI 2.2 with the custom [`horizo
 
 ## Q&A
 #### How do I get it?
-Click on the little badges under the eDEX logo at the top of this page, or go to the [Releases](https://github.com/GitSquared/edex-ui/releases) tab, or download it through [one of the available repositories](https://repology.org/project/edex-ui/versions) (Homebrew, AUR...).
-
-Public release binaries are unsigned ([why](https://gaby.dev/posts/code-signing)). On Linux, you will need to `chmod +x` the AppImage file in order to run it.
+Follow the [local build instructions](#starting-from-source). Installers created by these commands are for testing. Publishing is disabled.
 #### I have a problem!
 The upstream project is archived. Its [issue tracker](https://github.com/GitSquared/edex-ui/issues) remains available for historical troubleshooting. For this checkout, the [source checks](#starting-from-source) use a separate profile so you can test startup without changing your settings.
 #### Can you disable the keyboard/the filesystem display?
@@ -88,9 +73,9 @@ You can't disable them (yet) but you can hide them. See the `tron-notype` theme.
 #### Why does the file browser say "DETACHED"?
 On Linux and macOS, eDEX follows the working directory of each shell. On Windows, or when the working directory is unavailable, you can still browse folders independently and use Shift+click to insert paths into the terminal.
 #### Can this run on a Raspberry Pi / ARM device?
-We provide prebuilt arm64 builds. For other platforms, see [this issue comment](https://github.com/GitSquared/edex-ui/issues/313#issuecomment-443465345), and the thread on issue [#818](https://github.com/GitSquared/edex-ui/issues/818).
+The build workflow targets Linux arm64. Raspberry Pi hardware needs separate testing.
 #### Is this repo actively maintained?
-No, after a 3 years run, this project has been archived. See the [announcement](https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8).
+The original project was archived in 2021. Work on this fork is in development. See the [security policy](SECURITY.md) for reporting guidance.
 #### How did you make this?
 Glad you're interested! See [#272](https://github.com/GitSquared/edex-ui/issues/272).
 #### This is so cool.
@@ -154,11 +139,15 @@ See the [macOS graphics measurements](test-support/graphics.md) and [process sam
 
 Use **Ctrl+Shift+S** for settings and **Ctrl+Shift+K** for shortcuts. Shell arguments are a JSON array of strings; environment variables are a JSON object of strings. Settings that affect shell creation take effect after a restart. Changing themes keeps the shells alive and recreates the terminal views. The old `port` and `experimentalFeatures` settings are ignored.
 
-External probes are off by default. `onlineServices` enables the configured TCP connectivity check, public IP lookup at myexternalip.com and GitHub release check. For local geolocation, supply a licensed `geoIPcache/GeoLite2-City.mmdb` in your profile. The application no longer downloads the database. Profiles retain edited themes, keyboard layouts and fonts across launches.
+External probes are off by default. `onlineServices` enables the configured TCP connectivity check and public IP lookup at myexternalip.com. For local geolocation, supply a licensed `geoIPcache/GeoLite2-City.mmdb` in your profile. The application no longer downloads the database. Profiles retain edited themes, keyboard layouts and fonts across launches.
+
+New installations use Rajdhani Light and Medium for legacy United Sans references. Locally licensed United Sans files in the profile's `fonts` directory still take precedence. Terminal fonts are unchanged. See the [font credits](src/assets/licenses/fonts.txt), [globe licenses](src/assets/licenses/globe.txt) and [icon credits](src/assets/icons/NOTICES.txt). Bundling creates `src/dist/NOTICES.txt` for the browser dependencies.
 
 If a settings file fails validation, eDEX keeps the original and loads defaults. Correct the file in an external editor and reload before saving settings. If the configured shell or working directory no longer exists, correct the path in the profile shown by the startup error.
 
-The editor accepts UTF-8 text up to 8 MiB. It refuses to replace files with multiple hard links, files changed on disk, and edited files with mixed line endings. Use Ctrl+click to open files externally. Shift+click inserts a quoted path.
+The editor accepts UTF-8 text up to 8 MiB. It refuses multiple hard links and edits with mixed line endings. The editor and Settings check the displaced file and the published bytes. A competing write can make your edit briefly visible before a rollback. If recovery is uncertain, the error gives the location of the retained copy. Preserve both versions and reopen the file before merging. This cannot lock out writers that keep old file descriptors open. Use Ctrl+click to open files externally, including on filesystems without safe replacement support. Shift+click inserts a quoted path.
+
+Password mode stays on through a UI reload or theme change until you turn it off or exit the app. A reload during an unfinished terminal control string can be deferred; retry after output resumes. On Apple Silicon, `N/A` means the monitor cannot distinguish a CPU frequency measurement from a fallback value.
 
 #### Building
 
@@ -195,12 +184,12 @@ eDEX-UI's source code was primarily written by me, [Squared](https://github.com/
 ## Thanks
 Of course, eDEX would never have existed if I hadn't stumbled upon the amazing work of [Seena](https://github.com/seenaburns) on [r/unixporn](https://reddit.com/r/unixporn).
 
-This project uses a bunch of open-source libraries, frameworks and tools, see [the full dependency graph](https://github.com/GitSquared/edex-ui/network/dependencies).
+The [lockfile](package-lock.json) records the dependencies for this fork.
 
 I want to namely thank the developers behind [xterm.js](https://github.com/xtermjs/xterm.js), [systeminformation](https://github.com/sebhildebrandt/systeminformation) and [SmoothieCharts](https://github.com/joewalnes/smoothie).
 
-Huge thanks to [Rob "Arscan" Scanlon](https://github.com/arscan) for making the fantastic [ENCOM Globe](https://github.com/arscan/encom-globe), also inspired by the TRON: Legacy movie, and distributing it freely. His work really puts the icing on the cake.
+Huge thanks to [Rob "Arscan" Scanlon](https://github.com/arscan) for creating and sharing his TRON: Legacy-inspired globe. [FLYNNCOMM Globe](src/assets/vendor/flynncomm-globe.js) is eDEX-UI’s fork of his work and powers the World View panel.
 
 ## Licensing
 
-Licensed under the [GPLv3.0](https://github.com/GitSquared/edex-ui/blob/master/LICENSE).
+Licensed under the [GPLv3.0](LICENSE).

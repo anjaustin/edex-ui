@@ -64,8 +64,9 @@ unproven.
 Stock development Electron failed to initialize SwiftShader on this Mac.
 Adding a verified Vulkan loader to a disposable copy enabled both software
 WebGL contexts. All eight comparison launches used that copy and the
-original `fe22836` application. Both backends ran ENCOM WebGL 1 and xterm
-WebGL 2 on a 108 × 24 terminal grid. Metal is already the default.
+original `fe22836` application. Both backends used WebGL 1 for the globe
+(now FLYNNCOMM Globe) and WebGL 2 for xterm on a 108 × 24 terminal grid.
+Metal is already the default.
 
 Across 16 matched intervals per backend, Metal used 23.06% of one
 core and SwiftShader used 221.56%. Throughput differed: Metal rendered

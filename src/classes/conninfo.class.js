@@ -65,6 +65,8 @@ class Conninfo {
         let time = new Date().getTime();
 
         if (window.mods.netstat.offline || window.mods.netstat.iface === null) {
+            this.sample = null;
+            this.current.innerText = "UP / DOWN, MB/S";
             this.series[0].append(time, 0);
             this.series[1].append(time, 0);
             document.querySelector("div#mod_conninfo").setAttribute("class", "offline");
@@ -74,8 +76,9 @@ class Conninfo {
             if (this.updating) return;
             this.updating = true;
             const iface = window.mods.netstat.iface;
+            const sample = this.sample = {};
             window.si.networkStats(iface).then(data => {
-                if (window.mods.netstat.iface !== iface) return;
+                if (this.sample !== sample || window.mods.netstat.offline || window.mods.netstat.iface !== iface) return;
 
                 let max0 = this.series[0].maxValue;
                 let max1 = -this.series[1].minValue;

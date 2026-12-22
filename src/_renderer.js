@@ -2,7 +2,7 @@ const profile = window.profile;
 window.settings = profile.settings;
 window.shortcuts = profile.shortcuts;
 window.systemUptime = profile.uptime;
-window.passwordMode = "false";
+window.passwordMode = String(profile.restore?.passwordMode === true);
 window._purifyCSS = value => String(value ?? "").replace(/</g, "");
 window._delay = ms => {
     if (window.settings.nointro || profile.nointro) return Promise.resolve();
@@ -25,7 +25,13 @@ window._loadTheme = theme => {
     // Load fonts
     for (const name of new Set([theme.cssvars.font_main, theme.cssvars.font_main_light, theme.terminal.fontFamily])) {
         const file = encodeURIComponent(name.toLowerCase().replace(/ /g, "_") + ".woff2");
-        const face = new FontFace(name, `url("edex://ui/fonts/${file}")`);
+        // Both faces use 1000 units/em. Match the original cap height (690)
+        // and line box (760 above the baseline, 240 below) after scaling.
+        const scale = 690 / 643;
+        const options = /^Rajdhani (Light|Medium)$/.test(name) ? {
+            sizeAdjust: `${100 * scale}%`, ascentOverride: `${76 / scale}%`, descentOverride: `${24 / scale}%`
+        } : {};
+        const face = new FontFace(name, `url("edex://ui/fonts/${file}")`, options);
         document.fonts.add(face);
         face.load().catch(console.warn);
     }
@@ -255,6 +261,7 @@ async function initUI() {
     await _delay(100);
 
     document.getElementById("keyboard").setAttribute("class", "");
+    window.keyboard.fit();
 
     await _delay(400);
 
@@ -320,6 +327,14 @@ async function initShell() {
             <pre id="terminal4"></pre>
         </div>`;
     for (const tab of document.querySelectorAll("#main_shell_tabs li")) {
+        tab.tabIndex = 0;
+        tab.setAttribute("role", "button");
+        tab.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                if (!event.repeat) tab.click();
+            }
+        });
         tab.addEventListener("click", () => window.focusShellTab(Number(tab.id.slice(-1))));
     }
     window.term = {};
@@ -336,8 +351,8 @@ async function initShell() {
     delete profile.restore;
     if (!window.term[window.currentTerm]) window.currentTerm = Object.values(window.term)[0]?.slot ?? 0;
     selectTab(window.currentTerm);
-    window.onmouseup = () => {
-        if (window.keyboard.linkedToTerm) window.term[window.currentTerm]?.term.focus();
+    window.onmouseup = event => {
+        if (window.keyboard.linkedToTerm && !event.target.closest?.("[role=button]")) window.term[window.currentTerm]?.term.focus();
     };
     document.getElementById("filesystem").style.opacity = 1;
     window.updateCheck = new UpdateChecker();
@@ -355,12 +370,16 @@ function tabLabel(slot, label) {
 
 function selectTab(slot) {
     const client = window.term[slot];
-    if (!client) return;
-    window.currentTerm = slot;
+    if (!client && Object.keys(window.term).length) return;
+    window.currentTerm = client ? slot : 0;
     for (let i = 0; i < 5; i++) {
-        document.getElementById(`shell_tab${i}`).classList.toggle("active", i === slot);
-        document.getElementById(`terminal${i}`).classList.toggle("active", i === slot);
+        const active = !!client && i === slot;
+        const tab = document.getElementById(`shell_tab${i}`);
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-pressed", String(active));
+        document.getElementById(`terminal${i}`).classList.toggle("active", active);
     }
+    if (!client) return;
     client.fit();
     if (window.keyboard.linkedToTerm) client.term.focus();
     window.fsDisp.followTab();

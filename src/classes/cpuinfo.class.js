@@ -17,6 +17,9 @@ class Cpuinfo {
             let divide = Math.ceil(data.cores/2);
             this.divide = divide;
             this.maxSpeed = data.speedMax;
+            // systeminformation 6.1.1 can substitute the timebase for both
+            // fields on Apple Silicon. Its public result has no source flag.
+            this.unverifiedSpeed = window.edex.platform === "darwin" && data.manufacturer === "Apple";
 
             const cpuName = `${data.manufacturer} ${data.brand}`.slice(0, 30);
 
@@ -162,6 +165,14 @@ class Cpuinfo {
         }).catch(console.warn).finally(() => { this.updatingCPUtemp = false; });
     }
     updateCPUspeed() {
+        if (this.unverifiedSpeed) {
+            for (const key of ["min", "max"]) {
+                const field = document.getElementById(`mod_cpuinfo_speed_${key}`);
+                field.innerText = "N/A";
+                field.title = "CPU frequency unavailable: the provider may return a timebase fallback.";
+            }
+            return;
+        }
         if (this.updatingCPUspeed) return;
         this.updatingCPUspeed = true;
         window.si.cpuCurrentSpeed().then(data => {

@@ -20,6 +20,21 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
     assert.deepEqual([...new Set([...paths].map(name => name.split("/")[0]))].sort(),
         ["LICENSE","node_modules","package.json","src"], "Unexpected archive contents");
     assert.ok(fs.readFileSync("LICENSE").equals(asar.extractFile(file,"LICENSE")));
+    const notices = asar.extractFile(file,"src/dist/NOTICES.txt").toString();
+    for (const name of ["color","color-convert","color-name","color-string","howler","pretty-bytes",
+        "smoothie","@xterm/xterm","@xterm/addon-fit","@xterm/addon-serialize","@xterm/addon-webgl",
+        "augmented-ui","pdfjs-dist"]) {
+        const dir = `node_modules/${name}`;
+        const info = JSON.parse(fs.readFileSync(`${dir}/package.json`));
+        const license = fs.readdirSync(dir).find(f => /^licen[cs]e(\.(txt|md))?$/i.test(f));
+        assert.ok(notices.includes(`${name}@${info.version} (${info.license})`),name);
+        const source = name === "@xterm/addon-serialize" ? "node_modules/@xterm/addon-fit/LICENSE" : `${dir}/${license}`;
+        assert.ok(notices.includes(fs.readFileSync(source,"utf8").trim()),name);
+    }
+    assert.ok(notices.includes("Heather Arthur"));
+    assert.ok(asar.extractFile(file,"src/assets/licenses/globe.txt").includes("Robert Scanlon"));
+    assert.ok(asar.extractFile(file,"src/assets/licenses/OFL.txt").includes("SIL OPEN FONT LICENSE"));
+    assert.ok(![...paths].some(name => /united_sans_.*\.woff2/i.test(name)));
     const lock = require("../package-lock.json").packages;
     // electron-builder can hoist a different copy of a nested dependency.
     // Check the complete name/version inventory and what each caller resolves.
@@ -36,6 +51,14 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
     }
     assert.deepEqual([...modules.values()].map(dep => `${dep.name}@${dep.version}`).sort(),expected.sort());
     for (const [dir,dep] of modules) {
+        const [installed] = Object.keys(lock).filter(key => key.split("node_modules/").at(-1) === dep.name &&
+            !lock[key].dev && lock[key].version === dep.version);
+        const licenses = fs.readdirSync(installed).filter(f => /^(licen[cs]e|copying)(\..*)?$/i.test(f));
+        assert.ok(licenses.length,`No license for ${dir}`);
+        for (const name of licenses) {
+            assert.ok(asar.extractFile(file,`${dir}/${name}`).equals(fs.readFileSync(path.join(installed,name))),
+                `Missing or modified runtime license: ${dir}/${name}`);
+        }
         for (const [name,range] of Object.entries(dep.dependencies || {})) {
             let parent = dir;
             while (parent && !modules.has(`${parent}/node_modules/${name}`)) {
@@ -46,7 +69,7 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
         }
     }
     const manifest = JSON.parse(asar.extractFile(file,"package.json"));
-    for (const key of ["name","version","main","desktopName","dependencies"]) assert.deepEqual(manifest[key],pkg[key],key);
+    for (const key of ["name","version","main","desktopName","dependencies","homepage"]) assert.deepEqual(manifest[key],pkg[key],key);
     for (const name of Object.keys(pkg.devDependencies)) assert.ok(!paths.has(`node_modules/${name}/package.json`),name);
     for (const [name,version] of Object.entries(pkg.dependencies)) {
         assert.equal(JSON.parse(asar.extractFile(file,`node_modules/${name}/package.json`)).version,version,name);
@@ -68,13 +91,15 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
         if (name.startsWith(native+"prebuilds/")) assert.ok(name.startsWith(native+dir),name);
         assert.ok(!name.startsWith(native+"third_party/"),name);
     }
-    for (const name of binaries) {
-        const relative = `${native}${dir}/${name}`;
+    const ffi = `node_modules/koffi/build/koffi/${platform}_${arch}/koffi.node`;
+    assert.deepEqual([...paths].filter(name => name.startsWith("node_modules/koffi/") && name.endsWith(".node")), [ffi]);
+    const expectedBinaries = [...binaries.map(name => `${native}${dir}/${name}`), ffi];
+    for (const relative of expectedBinaries) {
         const unpacked = path.join(file+".unpacked",relative);
         assert.ok(paths.has(relative),relative);
         const bytes = fs.readFileSync(unpacked);
         assert.ok(bytes.equals(fs.readFileSync(relative)),relative);
-        if (name === "spawn-helper") fs.accessSync(unpacked,fs.constants.X_OK);
+        if (relative.endsWith("/spawn-helper")) fs.accessSync(unpacked,fs.constants.X_OK);
         if (platform === "darwin") {
             assert.equal(bytes.readUInt32LE(0),0xfeedfacf);
             assert.equal(bytes.readUInt32LE(4),arch === "arm64" ? 0x0100000c : 0x01000007);
@@ -86,7 +111,7 @@ function verify(platform, arch, file = archivePath(platform,arch)) {
             assert.equal(bytes.readUInt16LE(bytes.readUInt32LE(60)+4),arch === "arm64" ? 0xaa64 : 0x8664);
         }
     }
-    console.log(`${platform}/${arch}: ${count} application files and ${binaries.length} native binaries match; ${modules.size} runtime dependencies verified.`);
+    console.log(`${platform}/${arch}: ${count} application files and ${expectedBinaries.length} native binaries match; ${modules.size} runtime dependencies and renderer notices verified.`);
 }
 if (require.main === module) verify(process.argv[2] || process.platform, process.argv[3] || process.arch, process.argv[4]);
 module.exports = {archivePath};

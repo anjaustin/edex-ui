@@ -43,18 +43,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/GitSquared/edex-ui.git"
+    "url": "git+https://github.com/anjaustin/edex-ui.git"
   },
   "author": "Gabriel 'Squared' SAILLARD <gabriel@saillard.dev> (https://gaby.dev)",
   "license": "GPL-3.0",
-  "bugs": {
-    "url": "https://github.com/GitSquared/edex-ui/issues"
-  },
-  "homepage": "https://github.com/GitSquared/edex-ui#readme",
+  "homepage": "https://github.com/anjaustin/edex-ui#readme",
   "build": {
     "appId": "com.edex.ui",
     "productName": "eDEX-UI",
-    "publish": "github",
+    "publish": null,
     "asar": true,
     "toolsets": {
       "appimage": "1.0.3"
@@ -65,19 +62,22 @@
       "src/**",
       "!src/node_modules/**",
       "!src/assets/kb_layouts/*.bak",
+      "!node_modules/koffi/{doc,src,vendor,lib}{,/**}",
+      "!node_modules/koffi/build/koffi/*/*.{exp,lib}",
       "!node_modules/node-pty/third_party{,/**}",
       "LICENSE"
     ],
     "asarUnpack": [
       "node_modules/node-pty/prebuilds/**",
-      "node_modules/node-pty/build/Release/**"
+      "node_modules/node-pty/build/Release/**",
+      "node_modules/koffi/build/koffi/**"
     ],
     "forceCodeSigning": false,
     "npmRebuild": false,
     "artifactName": "eDEX-UI-${os}-${arch}.${ext}",
     "linux": {
       "syncDesktopName": true,
-      "files": ["package.json", "!node_modules/node-pty/prebuilds{,/**}"],
+      "files": ["package.json", "!node_modules/node-pty/prebuilds{,/**}", "!node_modules/koffi/build/koffi/!(linux_${arch}){,/**}"],
       "target": [
         "AppImage"
       ],
@@ -88,7 +88,7 @@
       "artifactName": "eDEX-UI-Linux-${arch}.AppImage"
     },
     "mac": {
-      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(darwin-${arch}){,/**}"],
+      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(darwin-${arch}){,/**}", "!node_modules/koffi/build/koffi/!(darwin_${arch}){,/**}"],
       "target": [
         "dmg"
       ],
@@ -99,7 +99,7 @@
       "artifactName": "eDEX-UI-macOS-${arch}.dmg"
     },
     "win": {
-      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(win32-${arch}){,/**}"],
+      "files": ["package.json", "!node_modules/node-pty/prebuilds/!(win32-${arch}){,/**}", "!node_modules/koffi/build/koffi/!(win32_${arch}){,/**}"],
       "target": [
         {
           "target": "nsis",
@@ -118,6 +118,7 @@
     }
   },
   "dependencies": {
+    "koffi": "2.16.4",
     "maxmind": "5.1.1",
     "mime-types": "3.0.2",
     "node-pty": "1.1.0",

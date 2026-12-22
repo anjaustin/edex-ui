@@ -72,7 +72,14 @@ function ui(t, settings = {}) {
         }</ul><div id="main_shell_innercontainer">${
             [0,1,2,3,4].map(i => `<pre id="terminal${i}"></pre>`).join('')
         }</div></body>`, { runScripts: 'outside-only' });
-    t.after(() => dom.window.close());
+    // jsdom reports exceptions from event handlers without failing the
+    // dispatching test. A later listener can still satisfy its assertions.
+    const errors = [];
+    dom.virtualConsole.on('jsdomError', error => errors.push(error));
+    t.after(() => {
+        dom.window.close();
+        if (errors.length) throw new AggregateError(errors, `${errors.length} jsdom error(s) in renderer fixture`);
+    });
     const w = dom.window, doc = w.document, context = dom.getInternalVMContext();
     const run = (code, filename) => vm.runInContext(code, context, { filename });
     const load = name => {
@@ -135,7 +142,11 @@ function ui(t, settings = {}) {
     w.theme = { colors: {}, r: 1, g: 2, b: 3 };
     w.currentTerm = 0;
     w.term = { 0: new Client({id: 100, slot: 0}) };
-    w.keyboard = { attach: noop, detach: noop, linkedToTerm: true };
+    w.keyboard = {
+        linkedToTerm: true,
+        attach() { this.linkedToTerm = true; },
+        detach() { this.linkedToTerm = false; }
+    };
     w.si = { networkInterfaces: async () => [{ iface: 'en0' }], fsSize: async () => [] };
     w.mods = { netstat: { iface: 'en0' } };
     const display = w.fsDisp = new FilesystemDisplay({ parentId: 'filesystem' });
@@ -211,6 +222,118 @@ test('Settings: zero volume survives opening and saving', async t => {
     await w.openSettings();
     await w.writeSettingsFile();
     assert.equal(JSON.parse(writes.at(-1)[1]).audioVolume, 0);
+});
+
+test('Dialog: Settings owns focus through loading, nested warnings, Tab and both Escape keys', async t => {
+    const {w,doc,input} = ui(t);
+    w.remakeKeyboard('en-US');
+    const shell = doc.createElement('textarea');
+    doc.body.append(shell);
+    w.term[0].term.focus = () => shell.focus();
+    shell.focus();
+    const hold = pending();
+    w.si.networkInterfaces = () => hold.promise;
+    const loading = w.openSettings();
+    const dialog = doc.querySelector('.modal_popup');
+    assert.equal(dialog.getAttribute('role'),'dialog');
+    assert.equal(doc.activeElement,dialog);
+    shell.focus();
+    assert.equal(doc.activeElement,dialog);
+    tapA(w);
+    assert.equal(shell.value,'');
+    hold.release([]);
+    await loading;
+    const field = doc.getElementById('settingsEditor-username');
+    field.focus();
+    tapA(w);
+    assert.equal(field.value,'a');
+    const warning = new w.Modal({type:'warning',message:'test'});
+    const key = (key,shiftKey=false) => doc.activeElement.dispatchEvent(
+        new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,shiftKey}));
+    key('Tab',true);
+    assert.equal(doc.activeElement,warning.element.querySelector('button'));
+    key('Escape');
+    assert.equal(doc.activeElement,field);
+    w.keyboard.pressKey([...doc.querySelectorAll('.keyboard_key')].find(k => k.dataset.cmd === '\x1b'));
+    assert.equal(doc.activeElement,shell);
+    assert.deepEqual(input,[]);
+    tapA(w);
+    assert.deepEqual(input,['a']);
+});
+test('Keyboard: all 95 on-screen tab shortcuts stay out of the shell', t => {
+    const {w,doc,input} = ui(t);
+    w.shortcuts = [{enabled:true,type:'app',action:'TAB_X',trigger:'Ctrl+X'}];
+    const actions = [];
+    w.useAppShortcut = name => actions.push(name);
+    for (const layout of Object.keys(w.profile.layouts)) {
+        w.remakeKeyboard(layout);
+        w.keyboard.container.dataset.isCtrlOn = 'true';
+        for (const digit of '12345') {
+            const key = doc.querySelector(`[data-cmd="${digit}"],[data-shift_cmd="${digit}"]`);
+            w.keyboard.pressKey(key);
+            assert.deepEqual(actions.splice(0),['TAB_'+digit],layout+' '+digit);
+        }
+    }
+    assert.deepEqual(input,[]);
+});
+test('Keyboard: switching layouts clears a pending accent and keeps password mode', t => {
+    const {w,doc,input} = ui(t);
+    w.remakeKeyboard('es-ES');
+    w.keyboard.togglePasswordMode();
+    w.keyboard.pressKey(doc.querySelector('[data-cmd$=" ACUTE"]'));
+    assert.equal(w.keyboard.container.dataset.isNextAcute,'true');
+    w.remakeKeyboard('en-US');
+    assert.equal(w.keyboard.container.dataset.passwordMode,'true');
+    w.keyboard.pressKey(doc.querySelector('[data-cmd="e"]'));
+    assert.deepEqual(input,['e']);
+});
+test('Reload: cancellation and theme retry keep the in-session privacy choice', async t => {
+    const {w,bridge} = ui(t);
+    w.remakeKeyboard('en-US');
+    w.keyboard.togglePasswordMode();
+    w.term[0].snapshot = async () => ({cols:80,rows:24,text:''});
+    const states = [];
+    bridge.action = async (action,state) => {
+        if (action === 'reload') { states.push(state); return false; }
+    };
+    await bridge.reload();
+    await w.themeChanger('navy');
+    assert.equal(w.passwordMode,'true');
+    assert.deepEqual(states.map(s => [s.passwordMode,s.theme]),[[true,undefined],[true,'navy']]);
+});
+test('Tabs: last exit clears selection; the same slot can start another session', async t => {
+    const {w,doc} = ui(t);
+    delete w.term[0];
+    await w.focusShellTab(1);
+    w.term[1].onclose();
+    assert.equal(doc.querySelector('#main_shell_tabs .active,pre.active'),null);
+    await w.focusShellTab(1);
+    assert.ok(w.term[1]);
+});
+test('Media: image failure explains the problem, audio controls accept keyboard input', t => {
+    const {w,doc,display,load,input} = ui(t);
+    w.remakeKeyboard('en-US');
+    display.openMedia({type:'image',name:'broken.png'},'edex://ui/media/a',noop);
+    const image = doc.querySelector('img');
+    image.dispatchEvent(new w.Event('error'));
+    assert.match(doc.body.textContent,/cannot display/i);
+    assert.equal(image.alt,'broken.png');
+    load('mediaPlayer');
+    display.openMedia({type:'audio',name:'clip'},'edex://ui/media/b',noop);
+    const media = doc.querySelector('audio');
+    assert.equal(w.keyboard.linkedToTerm,false);
+    Object.defineProperty(media,'duration',{value:40});
+    const controls = ['.playpause','.volume_icon','.volume','.progress'].map(c => doc.querySelector(c));
+    assert.deepEqual(controls.map(c=>c.getAttribute('role')),['button','button','slider','slider']);
+    assert.ok(controls.every(c => c.tabIndex === 0 && c.ariaLabel));
+    const press = (el,key) => el.dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true}));
+    press(controls[1],' ');
+    assert.equal(media.muted,true);
+    press(controls[2],'Home');
+    assert.equal(media.volume,0);
+    press(controls[3],'End');
+    assert.equal(media.currentTime,40);
+    assert.deepEqual(input,[]);
 });
 
 test('Settings: an argument vector survives a save on Unix', async t => {
@@ -349,6 +472,7 @@ test('Control: the bundled themes parse and reference installed fonts', () => {
     assert.ok(themes.length);
     for (const file of themes) {
         const theme = JSON.parse(source(`assets/themes/${file}`));
+        require('./src/profile').resolveFonts(theme,new Set(fonts));
         for (const font of [theme.cssvars.font_main, theme.cssvars.font_main_light, theme.terminal.fontFamily]) {
             assert.ok(fonts.includes(font.toLowerCase().replaceAll(' ', '_') + '.woff2'), `${file}: ${font}`);
         }
@@ -440,9 +564,42 @@ test('Network chart: a million bytes per second reads as 1 MB/s', async t => {
         SmoothieChart: class { streamTo() {} addTimeSeries() {} }
     };
     w.si.networkStats = async () => [{ tx_bytes: 1e6, rx_bytes: 1e6, tx_sec: 1e6, rx_sec: 1e6 }];
-    new Conninfo('panel');
+    const chart = new Conninfo('panel');
     await tick();
     assert.deepEqual(plotted, [1, -1]);
+    assert.match(chart.current.innerText,/1\.00/);
+    const delayed = pending();
+    w.si.networkStats = () => delayed.promise;
+    chart.updateInfo();
+    w.mods.netstat.offline = true;
+    chart.updateInfo();
+    assert.doesNotMatch(chart.current.innerText,/\d/);
+    w.mods.netstat.offline = false;
+    delayed.release([{tx_sec:5e6,rx_sec:5e6,tx_bytes:5e6,rx_bytes:5e6}]);
+    await tick();
+    assert.deepEqual(plotted,[1,-1,0,0]);
+    assert.doesNotMatch(chart.current.innerText,/\d/);
+});
+
+test('Network: reconnecting at the same local address discards the earlier public lookup', async t => {
+    const {w,load,bridge} = ui(t,{onlineServices:true});
+    const {Netstat} = load('netstat');
+    const slow = pending();
+    const fresh = {ip:'203.0.113.7'};
+    const online = [{iface:'en0',operstate:'up',ip4:'192.0.2.7'}];
+    let links = online, queries = 0;
+    w.si.networkInterfaces = async () => links;
+    bridge.network = async kind => kind === 'ping' ? 14 : queries++ ? fresh : slow.promise;
+    const panel = new Netstat('panel');
+    await tick();
+    links = [];
+    await panel.updateInfo();
+    links = online;
+    await panel.updateInfo();
+    assert.equal(panel.ipinfo,fresh);
+    slow.release({ip:'203.0.113.9'});
+    await tick();
+    assert.equal(panel.ipinfo,fresh);
 });
 
 test('Network: a down interface does not replace the offline state', async t => {
@@ -643,6 +800,17 @@ test('Control: startup preserves an independently named theme and creates settin
     assert.equal(readFileSync(path.join(p.dir,'themes','personal.json'),'utf8'), 'custom theme');
     assert.equal(JSON.parse(readFileSync(p.config)).keyboard, 'en-US');
 });
+test('Profile: original licensed fonts take precedence without modifying a legacy theme', async t => {
+    const p = await profile(t);
+    const file = path.join(p.dir,'themes','navy.json');
+    const original = readFileSync(file);
+    assert.equal(p.themes.navy.cssvars.font_main,'Rajdhani Medium');
+    await fsPromises.writeFile(path.join(p.dir,'fonts','united_sans_medium.woff2'),'user-owned');
+    await p.load();
+    assert.equal(p.themes.navy.cssvars.font_main,'United Sans Medium');
+    assert.equal(p.themes.navy.cssvars.font_main_light,'Rajdhani Light');
+    assert.deepEqual(readFileSync(file),original);
+});
 test('Startup: a user-edited copy of a bundled theme survives a restart', async t => {
     const p = await profile(t);
     assert.equal(readFileSync(path.join(p.dir,'themes','tron.json'),'utf8'), 'user changes');
@@ -814,6 +982,25 @@ test('File list: literal names render as text and paths with control characters 
     display.insertPath('line\nbreak');
     assert.deepEqual(input, []);
 });
+test('File list: Enter and Space open the focused file and restore focus on close', async t => {
+    const {w,doc,display,io} = ui(t);
+    w.remakeKeyboard('en-US');
+    io.readdir = async () => ['example.txt'];
+    io.lstat = async () => stat;
+    await display.readFS('/work');
+    const file = doc.querySelector('.fs_disp_file');
+    assert.equal(file.tabIndex,0);
+    assert.equal(file.getAttribute('aria-label'),'example.txt');
+    for (const key of ['Enter',' ']) {
+        file.focus();
+        file.dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+        await tick();
+        const editor = w.Modal.active;
+        assert.match(editor.element.querySelector('textarea').value,/example\.txt/);
+        editor.close();
+        assert.equal(doc.activeElement,file);
+    }
+});
 test('Files: a large listing bounds concurrent metadata operations and tolerates deletions', async () => {
     let running = 0, high = 0;
     const rows = await listDirectory('/work', {
@@ -856,6 +1043,127 @@ test('Files: external edits are retained without leaking temporary files', async
     await assert.rejects(files.save(id, 'replaced'), /changed/);
     assert.equal(readFileSync(file,'utf8'), 'externally modified');
     assert.deepEqual(readdirSync(dir),['sample.txt']);
+});
+
+// Put a real second write immediately on each side of publication. Leave the
+// operating system's file identities, timestamps and contents intact.
+for (const kind of ['editor','settings']) {
+    for (const timing of ['before','replace','after']) {
+        test(`Publication: ${kind} preserves an independent ${timing} write`, async t => {
+            const {file,files,dir} = await textFixture(t,'original');
+            const p = await profile(t);
+            const {id} = await files.open(file);
+            const settings = kind === 'settings';
+            const target = settings ? p.config : file;
+            const other = settings ? JSON.stringify({...p.settings,username:'outside'}) : 'outside!';
+            const save = text => settings ? p.save({...p.settings,username:text}) : files.save(id,text);
+            const exchange = require('./src/file-exchange');
+            const publish = exchange.publish;
+            let calls = 0;
+            t.mock.method(exchange,'publish',async (candidate,destination,...args) => {
+                if (destination !== target || calls++) return publish(candidate,destination,...args);
+                if (timing === 'replace') {
+                    await fsPromises.writeFile(target+'.new',other);
+                    await fsPromises.rename(target+'.new',target);
+                } else if (timing === 'before') await fsPromises.writeFile(target,other);
+                const result = await publish(candidate,destination,...args);
+                if (timing === 'after') await fsPromises.writeFile(target,other);
+                return result;
+            });
+            await assert.rejects(save('local'), /changed/i);
+            assert.ok(calls);
+            assert.equal(readFileSync(target,'utf8'),other);
+            await assert.rejects(save('second'), /changed/i);
+            assert.equal(readFileSync(target,'utf8'),other);
+            assert.deepEqual(readdirSync(dir),['sample.txt']);
+            assert.ok(!readdirSync(p.dir).some(name => name.startsWith('.edex-')));
+        });
+    }
+}
+test('Publication: a second competing edit during rollback leaves both external revisions recoverable', async t => {
+    const {files,file,dir} = await textFixture(t,'base');
+    const {id} = await files.open(file);
+    const exchange = require('./src/file-exchange');
+    const publish = exchange.publish;
+    let attempt = 0;
+    t.mock.method(exchange,'publish',async (source,target,backup) => {
+        await fsPromises.writeFile(target,++attempt === 1 ? 'first outside write' : 'second outside write');
+        await publish(source,target,backup);
+    });
+    await assert.rejects(files.save(id,'mine'),error => {
+        const other = readdirSync(dir).find(name => name.startsWith('.edex-'));
+        assert.ok(other && error.message.includes(path.join(dir,other)));
+        assert.equal(readFileSync(path.join(dir,other),'utf8'),'second outside write');
+        return true;
+    });
+    assert.equal(attempt,2);
+    assert.equal(readFileSync(file,'utf8'),'first outside write');
+    await assert.rejects(files.save(id,'again'),/changed/);
+});
+if (process.platform !== 'win32') test('Publication: an old handle writing during the final read leaves a recovery copy', async t => {
+    const {files,file,dir} = await textFixture(t,'base');
+    const {id} = await files.open(file);
+    const writer = await fsPromises.open(file,'r+');
+    const open = fsPromises.open;
+    let reads = 0;
+    try {
+        t.mock.method(fsPromises,'open',async (name,...args) => {
+            const reader = await open(name,...args);
+            if (name === file && ++reads === 2) await writer.writeFile('late outside write');
+            return reader;
+        });
+        await assert.rejects(files.save(id,'mine'),/recovery copy/);
+        const other = readdirSync(dir).find(name => name.startsWith('.edex-'));
+        assert.equal(readFileSync(path.join(dir,other),'utf8'),'late outside write');
+        assert.equal(readFileSync(file,'utf8'),'mine');
+    } finally { await writer.close(); }
+});
+if (process.platform === 'darwin') test('Publication: edited files keep Finder tags and binary attributes', async t => {
+    const {file,files} = await textFixture(t,'original');
+    const attr = (...args) => require('node:child_process').execFileSync('/usr/bin/xattr',[...args,file]);
+    const tag = 'com.apple.metadata:_kMDItemUserTags';
+    const plist = require('node:child_process').execFileSync('/usr/bin/plutil',
+        ['-convert','binary1','-o','-','-'],{input:'<plist version="1.0"><array><string>Fixture\n4</string></array></plist>'});
+    attr('-wx',tag,plist.toString('hex'));
+    attr('-wx','org.example.edex','000102FF');
+    const {id} = await files.open(file);
+    for (const value of ['original','first','second']) {
+        await files.save(id,value);
+        assert.equal(readFileSync(file,'utf8'),value);
+        assert.equal(attr('-px',tag).toString().replace(/\s/g,'').toLowerCase(),plist.toString('hex'));
+        assert.equal(attr('-px','org.example.edex').toString().trim().toLowerCase(),'00 01 02 ff');
+    }
+});
+if (process.platform === 'linux') test('Publication: binary user attributes and a named Linux ACL survive an edit', async t => {
+    const {file,files} = await textFixture(t,'original');
+    // Read the attributes independently of Koffi. Linux stores access ACLs
+    // as a little-endian version followed by (tag, permissions, id) entries.
+    const attrs = script => require('node:child_process').execFileSync('python3',
+        ['-c','import os,struct,sys\np=sys.argv[1]\n'+script, file], {encoding:'utf8'}).trim();
+    attrs(`entries=[(1,6,-1),(2,4,65534),(4,0,-1),(16,4,-1),(32,0,-1)]
+os.setxattr(p,'system.posix_acl_access',struct.pack('<I',2)+b''.join(struct.pack('<HHi',*e) for e in entries))
+os.setxattr(p,'user.edex',bytes.fromhex('000102ff'))`);
+    const get = name => attrs(`print(os.getxattr(p,'${name}').hex())`);
+    const acl = get('system.posix_acl_access');
+    const {id} = await files.open(file);
+    await files.save(id,'changed');
+    assert.equal(readFileSync(file,'utf8'),'changed');
+    assert.equal(get('user.edex'),'000102ff');
+    assert.equal(get('system.posix_acl_access'),acl);
+});
+test('Files: an ordinary .edex- name still schedules a directory refresh', async t => {
+    const {dir,files} = await textFixture(t,'initial');
+    let event;
+    t.mock.method(require('node:fs'),'watch',(_,listener) => {
+        event = listener;
+        return Object.assign(new EventEmitter(),{close:noop});
+    });
+    const calls = [];
+    files.notify = path => calls.push(path);
+    await files.list(dir,[]);
+    event('rename','.edex-notes');
+    await new Promise(resolve => setTimeout(resolve,300));
+    assert.deepEqual(calls,[dir]);
 });
 test('Files: UTF-8 BOM and file permissions survive repeated saves; release revokes the buffer', async t => {
     const {files,file} = await textFixture(t, '\ufeffa');
@@ -961,6 +1269,8 @@ test('Network: opt-in public address and connectivity checks use the selected in
         return socket;
     });
     p.settings.onlineServices = true;
+    assert.equal(await network.check('update',local),null);
+    assert.equal(request.mock.callCount(),0);
     assert.deepEqual(await network.check('ip',local),{ip:external,geo:location});
     const [opts] = request.mock.calls[0].arguments;
     assert.equal(opts.host,'myexternalip.com');
@@ -1205,6 +1515,37 @@ test('Reload: error dialog and menu use the same serialized terminal snapshot', 
         assert.deepEqual(actions.map(([name])=>name),['pauseOutput','reload']);
         assert.equal(actions[1][1].buffers[100].text,'hello');
         assert.equal(actions[1][1].active,0);
+    }
+});
+test('Reload: real xterm scroll, cursor, split SGR and position reply match an uninterrupted terminal', async t => {
+    const {Terminal} = require('@xterm/xterm');
+    const {SerializeAddon} = require('@xterm/addon-serialize');
+    const {capture,apply} = require('./src/terminal-state');
+    const create = () => {
+        const term = new Terminal({cols:90,rows:20});
+        t.after(() => term.dispose());
+        return term;
+    };
+    const write = (term,text) => new Promise(resolve => term.write(text,resolve));
+    const original = create(), serializer = new SerializeAddon();
+    original.loadAddon(serializer);
+    await write(original,'\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[3;8r\x1b[8;1HBOTTOM\x1b[3');
+    const restored = create();
+    await write(restored, serializer.serialize());
+    apply(restored, structuredClone(capture(original)));
+    for (const term of [original,restored]) {
+        const replies = [];
+        term.onData(data => replies.push(data));
+        await write(term,'1mRED\x1b[0m\r\nAFTER\x1b[6n');
+        assert.equal(term.buffer.active.getLine(6).translateToString(true),'BOTTOMRED');
+        assert.equal(term.buffer.active.getLine(6).getCell(6).getFgColor(),1);
+        assert.equal(term._core.coreService.isCursorHidden,true);
+        assert.equal(term._core.coreMouseService.activeEncoding,'SGR');
+        assert.deepEqual(replies,['\x1b[8;6R']);
+        await write(term,'\x1b[?1049l\x1b]0;partial');
+        assert.throws(() => capture(term),/incomplete/);
+        await write(term,' title\x07');
+        assert.equal(capture(term).state,0);
     }
 });
 test('Reload: editing during a snapshot reattaches all live terminals and permits retry', async t => {
@@ -1617,6 +1958,87 @@ test('Processes: full table sorts without changing the top five, reuses rows and
     assert.equal(doc.querySelectorAll('#mod_toplist_table tr').length,2);
 });
 
+test('Globe: unknown and restored coordinates, evictions, and a lookup spanning offline', async t => {
+    const {w,doc,load,bridge} = ui(t);
+    const {LocationGlobe} = load('locationGlobe');
+    const panel = Object.create(LocationGlobe.prototype);
+    const header = doc.createElement('i');
+    header.className = 'mod_globe_headerInfo';
+    header.id = 'mod_globe';
+    doc.body.append(header);
+    const pins = [], markers = [];
+    const place = list => () => {
+        const item = {remove() {
+            if (!item.removed) list.splice(list.indexOf(item),1);
+            item.removed = true;
+        }};
+        list.push(item);
+        return item;
+    };
+    Object.assign(panel,{globe:{pins,markers,maxPins:2,addPin:place(pins),addMarker:place(markers)},
+        conns:[],lastgeo:{},locationEpoch:0,
+        addConn(ip) { this.conns.push({ip,pin:this.globe.addPin()}); },
+        removeConn(ip) { const i=this.conns.findIndex(c=>c.ip===ip);this.conns.splice(i,1)[0].pin.remove(); }});
+    const geo = {latitude:0,longitude:-22};
+    const net = w.mods.netstat;
+    Object.assign(net,{ipinfo:{geo},offline:false});
+    panel.updateLoc();
+    net.ipinfo = null;
+    panel.updateLoc();
+    assert.deepEqual([header.textContent,pins.length,markers.length],['UNKNOWN',0,0]);
+    net.ipinfo = {geo};
+    panel.updateLoc();
+    assert.deepEqual([header.textContent,pins.length,markers.length],['0, -22',1,1]);
+    w.profile.geoAvailable = true;
+    let peers = Array.from({length:257},(_,i)=>`2001:db8::${i+1}`);
+    w.si.networkConnections = async () => peers.map(peerAddress=>({state:'ESTABLISHED',peerAddress}));
+    const last = peers.at(-1);
+    bridge.lookup = async ips => ips.includes(last) ? {[last]:geo} : {};
+    await panel.updateConns();
+    await panel.updateConns();
+    assert.equal(panel.conns[0].ip,last);
+    panel.conns[0].pin.remove();
+    peers = [last];
+    await panel.updateConns();
+    assert.equal(pins.length,2);
+    assert.equal(panel.conns.length,1);
+    const slow = pending();
+    bridge.lookup = () => slow.promise;
+    peers = ['192.0.2.1'];
+    const work = panel.updateConns();
+    await tick();
+    net.offline = true;
+    panel.updateLoc();
+    net.offline = false;
+    slow.release({[peers[0]]:geo});
+    await work;
+    assert.deepEqual([pins.length,markers.length,panel.conns.length],[0,0,0]);
+});
+test('Globe: two lookups fill all 300 available pins from 301 known locations', async t => {
+    const {w,load,bridge} = ui(t);
+    const panel = Object.create(load('locationGlobe').LocationGlobe.prototype);
+    const peers = Array.from({length:301},(_,i)=>`2001:db8::${i+1}`);
+    w.mods.netstat.offline = false;
+    w.profile.geoAvailable = true;
+    w.si.networkConnections = async () => peers.map(peerAddress=>({state:'ESTABLISHED',peerAddress}));
+    const batches = [];
+    bridge.lookup = async ips => {
+        batches.push(Array.from(ips));
+        return Object.fromEntries(ips.map(ip=>[ip,{latitude:1,longitude:2}]));
+    };
+    const pins = [];
+    Object.assign(panel,{globe:{pins,maxPins:300},conns:[],addConn(ip) {
+        const pin = {ip};
+        pins.push(pin);
+        this.conns.push({ip,pin});
+    }});
+    await panel.updateConns();
+    await panel.updateConns();
+    assert.equal(pins.length,300);
+    assert.deepEqual(batches.flat(),peers);
+    await panel.updateConns();
+    assert.equal(batches.length,2);
+});
 test('Globe: on 60 Hz macOS, draw once per CPU chart time step and skip missed frames', t => {
     const {w,load,timers} = ui(t);
     const {LocationGlobe} = load('locationGlobe');

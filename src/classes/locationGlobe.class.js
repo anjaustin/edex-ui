@@ -3,7 +3,7 @@ class LocationGlobe {
         if (!parentId) throw "Missing parameters";
 
         this._geodata = require("../assets/misc/grid.json");
-        this.ENCOM = window.ENCOM;
+        this.FLYNNCOMM = window.FLYNNCOMM;
 
         // Create DOM and include lib
         this.parent = document.getElementById(parentId);
@@ -18,6 +18,7 @@ class LocationGlobe {
 
         this.lastgeo = {};
         this.conns = [];
+        this.locationEpoch = 0;
 
 
         setTimeout(() => {
@@ -29,7 +30,7 @@ class LocationGlobe {
             try {
                 const gl = document.createElement("canvas").getContext("webgl", {antialias: true, alpha: true});
                 gl?.getExtension("WEBGL_lose_context")?.loseContext();
-                const Globe = gl ? this.ENCOM.Globe : CanvasGlobe;
+                const Globe = gl ? this.FLYNNCOMM.Globe : CanvasGlobe;
                 this.globe = new Globe(placeholder.offsetWidth, placeholder.offsetHeight, {
                 font: window.theme.cssvars.font_main,
                 data: [],
@@ -78,9 +79,9 @@ class LocationGlobe {
                 if (Number.isFinite(geo?.latitude) && Number.isFinite(geo.longitude)) {
                     const lat = Number(geo.latitude);
                     const lon = Number(geo.longitude);
-                    window.mods.globe.conns.push({
+                    this.conns.push({
                         ip,
-                        pin: window.mods.globe.globe.addPin(lat, lon, "", 1.2),
+                        pin: this.globe.addPin(lat, lon, "", 1.2),
                     });
                 }
             };
@@ -124,7 +125,7 @@ class LocationGlobe {
     startAnimation() {
         // At 60 Hz on macOS the original loop normally draws every 50 ms.
         // Use the same wall-clock boundaries as the CPU charts (50 ms per
-        // pixel, 500 ms delay). ENCOM advances by elapsed time, so a late
+        // pixel, 500 ms delay). FLYNNCOMM advances by elapsed time, so a late
         // frame needs only one tick. Keep the independent timer elsewhere.
         const align = window.edex.platform === "darwin" && Math.round(window.profile.displayFrequency) === 60;
         let previous;
@@ -154,14 +155,16 @@ class LocationGlobe {
         this.globe.addMarker(randomLat - 20, randomLong + 150, '', true);
     }
     async addTemporaryConnectedMarker(ip) {
-        if (!this.globe) return;
+        if (!this.globe || window.mods.netstat.offline) return;
+        const epoch = this.locationEpoch;
         const geo = (await window.edex.lookup([ip]).catch(() => ({})))[ip];
+        if (epoch !== this.locationEpoch || window.mods.netstat.offline) return;
         if (Number.isFinite(geo?.latitude) && Number.isFinite(geo.longitude)) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
 
             const pin = this.globe.addPin(lat, lon, "", 1.2);
-            let mark = window.mods.globe.globe.addMarker(lat, lon, '', true);
+            const mark = this.globe.addMarker(lat, lon, '', true);
             setTimeout(() => {
                 pin.remove();
                 mark.remove();
@@ -170,70 +173,80 @@ class LocationGlobe {
     }
     removeMarkers() {
         this.globe.markers.slice().forEach(marker => { marker.remove(); });
-        this.globe.markers = [];
     }
     removePins() {
         this.globe.pins.slice().forEach(pin => {
             pin.remove();
         });
-        this.globe.pins = [];
     }
     getRandomInRange(from, to, fixed) {
         return (Math.random() * (to - from) + from).toFixed(fixed) * 1;
     }
     updateLoc() {
-        if (window.mods.netstat.offline) {
-            document.querySelector("div#mod_globe").setAttribute("class", "offline");
-            document.querySelector("i.mod_globe_headerInfo").innerText = "(OFFLINE)";
-
+        const {offline, ipinfo} = window.mods.netstat;
+        const header = document.querySelector("i.mod_globe_headerInfo");
+        document.getElementById("mod_globe").classList.toggle("offline", offline);
+        if (offline) {
+            this.locationEpoch++;
+            this.nextLookupIP = undefined;
+            header.textContent = "(OFFLINE)";
             this.removePins();
             this.removeMarkers();
             this.conns = [];
             this.lastgeo = {};
-        } else if (!window.mods.netstat.ipinfo?.geo) {
-            document.querySelector("div#mod_globe").classList.remove("offline");
-            document.querySelector("i.mod_globe_headerInfo").textContent = "UNKNOWN";
-        } else {
-            this.updateConOnlineConnection().then(() => {
-                document.querySelector("div#mod_globe").setAttribute("class", "");
-            }).catch(() => {
-                document.querySelector("i.mod_globe_headerInfo").innerText = "UNKNOWN";
-            })
+            this._locPin = this._locMarker = null;
+            return;
         }
-    }
-    async updateConOnlineConnection() {
-        const newgeo = {...window.mods.netstat.ipinfo.geo};
-        newgeo.latitude = Math.round(newgeo.latitude*10000)/10000;
-        newgeo.longitude = Math.round(newgeo.longitude*10000)/10000;
-
-        if (newgeo.latitude !== this.lastgeo.latitude || newgeo.longitude !== this.lastgeo.longitude) {
-
-            document.querySelector("i.mod_globe_headerInfo").innerText = `${newgeo.latitude}, ${newgeo.longitude}`;
-            this.removePins();
-            this.removeMarkers();
-            //this.addRandomConnectedPoints();
-            this.conns = [];
-
-            this._locPin = this.globe.addPin(newgeo.latitude, newgeo.longitude, "", 1.2);
-            this._locMarker = this.globe.addMarker(newgeo.latitude, newgeo.longitude, "", false, 1.2);
+        const geo = ipinfo?.geo;
+        if (!Number.isFinite(geo?.latitude) || !Number.isFinite(geo.longitude)) {
+            this._locPin?.remove();
+            this._locMarker?.remove();
+            this._locPin = this._locMarker = null;
+            this.lastgeo = {};
+            header.textContent = "UNKNOWN";
+            return;
         }
-
-        this.lastgeo = newgeo;
-        document.querySelector("div#mod_globe").setAttribute("class", "");
+        const latitude = Math.round(geo.latitude * 10000) / 10000;
+        const longitude = Math.round(geo.longitude * 10000) / 10000;
+        header.textContent = `${latitude}, ${longitude}`;
+        if (latitude !== this.lastgeo.latitude || longitude !== this.lastgeo.longitude ||
+            this._locPin?.removed || this._locMarker?.removed) {
+            this._locPin?.remove();
+            this._locMarker?.remove();
+            this._locPin = this.globe.addPin(latitude, longitude, "", 1.2);
+            this._locMarker = this.globe.addMarker(latitude, longitude, "", false, 1.2);
+            this.lastgeo = {latitude, longitude};
+        }
     }
     async updateConns() {
         if (this.updating || !window.profile.geoAvailable || !this.globe || window.mods.netstat.offline) return;
         this.updating = true;
+        const epoch = this.locationEpoch;
+        const stale = () => epoch !== this.locationEpoch || window.mods.netstat.offline;
         try {
             const connections = await window.si.networkConnections();
+            if (stale()) return;
             const ips = new Set(connections.filter(c => c.state === "ESTABLISHED" && c.peerAddress)
                 .map(c => c.peerAddress));
-            for (const {ip} of this.conns.slice()) {
-                if (!ips.delete(ip)) this.removeConn(ip);
+            for (const {ip, pin} of this.conns.slice()) {
+                if (pin.removed || !ips.delete(ip)) this.removeConn(ip);
             }
-            if (ips.size) {
-                const locations = await window.edex.lookup(Array.from(ips).slice(0, 256));
-                for (const [ip, geo] of Object.entries(locations)) this.addConn(ip, geo);
+            // Reserve the endpoint and any temporary markers. Keep existing
+            // peers stable at capacity and refill newly available slots.
+            const limit = this.globe.maxPins ?? this.globe.options.maxPins;
+            if (ips.size && this.globe.pins.length < limit) {
+                const pending = Array.from(ips);
+                // Successful lookups disappear from the next pending list.
+                // Resume at the first unqueried address, even if the list shrank.
+                const start = Math.max(0, pending.indexOf(this.nextLookupIP));
+                const batch = pending.slice(start, start + 256);
+                const locations = await window.edex.lookup(batch);
+                if (stale()) return;
+                this.nextLookupIP = pending[start + batch.length];
+                for (const [ip, geo] of Object.entries(locations)) {
+                    if (this.globe.pins.length >= limit) break;
+                    this.addConn(ip, geo);
+                }
             }
         } catch (error) {
             console.warn(error);
@@ -243,7 +256,7 @@ class LocationGlobe {
     }
 }
 
-// Project the same ENCOM land tiles onto a 2D canvas on systems where
+// Project the same FLYNNCOMM land tiles onto a 2D canvas on systems where
 // Chromium cannot create a WebGL context. Keep the rotation and live pins.
 class CanvasGlobe {
     constructor(width, height, options) {
@@ -271,6 +284,7 @@ class CanvasGlobe {
         const point = {
             x: 500 * Math.sin(phi) * Math.cos(theta), y: 500 * Math.cos(phi), z: 500 * Math.sin(phi) * Math.sin(theta),
             remove() {
+                point.removed = true;
                 const index = list.indexOf(point);
                 if (index >= 0) list.splice(index, 1);
             }

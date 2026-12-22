@@ -21,6 +21,11 @@ body.solidBackground {
     background: var(--color_light_black);
 }
 
+[role="button"]:focus-visible, [role="slider"]:focus-visible, .modal_popup button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
+
 ::-webkit-scrollbar {
     width: 8px;
 }

@@ -1,6 +1,38 @@
 window.modals = {};
+const stack = [];
+let opener;
+
+// CSS stacking alone doesn't take the terminal's helper textarea out of
+// focus. Claim both input paths before any asynchronous content loads.
+document.addEventListener("focusin", event => {
+    const owner = stack.at(-1);
+    if (!owner) return;
+    if (owner.element.contains(event.target)) owner.lastFocus = event.target;
+    else owner.focus();
+});
+document.addEventListener("keydown", event => {
+    const owner = stack.at(-1);
+    if (!owner || event.isComposing) return;
+    if (event.key === "Escape" && !document.fullscreenElement) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) owner.close();
+    } else if (event.key === "Tab") {
+        const fields = [...owner.element.querySelectorAll("button,input,select,textarea,[tabindex]")]
+            .filter(el => !el.disabled && el.tabIndex >= 0 && !el.hidden);
+        const current = fields.indexOf(document.activeElement);
+        const next = current + (event.shiftKey ? -1 : 1);
+        event.preventDefault();
+        (fields[next] || fields[event.shiftKey ? fields.length - 1 : 0] || owner.element).focus();
+    } else if (!owner.element.contains(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        owner.focus();
+    }
+}, true);
 
 class Modal {
+    static get active() { return stack.at(-1); }
     constructor(options, onclose) {
         if (!options || !options.type) throw "Missing parameters";
 
@@ -45,8 +77,8 @@ class Modal {
                 break;
         }
 
-        let DOMstring = `<div id="modal_${this.id}" class="${this.classes}" style="z-index:${zindex+Object.keys(window.modals).length};" augmented-ui="${augs.join(" ")} exe">
-            <h1></h1>
+        let DOMstring = `<div id="modal_${this.id}" role="dialog" aria-labelledby="title_${this.id}" tabindex="-1" class="${this.classes}" style="z-index:${zindex+Object.keys(window.modals).length};" augmented-ui="${augs.join(" ")} exe">
+            <h1 id="title_${this.id}"></h1>
             ${this.type === "custom" ? options.html : "<h5></h5>"}
             <div></div>
         </div>`;
@@ -54,6 +86,7 @@ class Modal {
         this.close = () => {
             if (this.closed || options.beforeClose?.() === false) return;
             this.closed = true;
+            stack.splice(stack.indexOf(this), 1);
             window.removeEventListener("mousemove", modalMousemoveHandler);
             window.removeEventListener("mouseup", modalMouseupHandler);
             window.removeEventListener("touchmove", modalTouchmoveHandler);
@@ -61,29 +94,40 @@ class Modal {
             window.removeEventListener("touchcancel", modalTouchendHandler);
             let modalElement = document.getElementById("modal_"+this.id);
             modalElement.setAttribute("class", "modal_popup "+this.type+" blink");
+            modalElement.inert = true;
+            modalElement.removeAttribute("aria-modal");
             window.audioManager.denied.play();
             setTimeout(() => {
                 modalElement.remove();
                 delete window.modals[this.id];
             }, 100);
 
-            if (typeof this.onclose === "function") {
-                this.onclose();
+            if (stack.length) stack.at(-1).focus();
+            else {
+                window.keyboard?.attach();
+                if (opener?.isConnected && opener.closest("#fs_disp_container,#main_shell_tabs")) opener.focus();
+                else window.term?.[window.currentTerm]?.term.focus();
+                opener = undefined;
             }
+            this.onclose?.();
         };
 
         this.focus = () => {
-            let modalElement = document.getElementById("modal_"+this.id);
-            modalElement.setAttribute("class", this.classes+" focus");
-            Object.keys(window.modals).forEach(id => {
-                if (id === this.id) return;
-                window.modals[id].unfocus();
-            });
-        };
-
-        this.unfocus = () => {
-            let modalElement = document.getElementById("modal_"+this.id);
-            modalElement.setAttribute("class", this.classes);
+            if (this.closed) return;
+            if (!stack.length) opener = document.activeElement;
+            if (stack.at(-1) !== this) {
+                stack.at(-1)?.element.classList.remove("focus");
+                stack.at(-1)?.element.removeAttribute("aria-modal");
+                const index = stack.indexOf(this);
+                if (index >= 0) stack.splice(index, 1);
+                stack.push(this);
+            }
+            window.keyboard?.detach();
+            element.classList.add("focus");
+            element.setAttribute("aria-modal", "true");
+            if (!element.contains(document.activeElement)) {
+                (this.lastFocus?.isConnected ? this.lastFocus : element).focus({preventScroll:true});
+            }
         };
 
         let tmp = document.createElement("div");

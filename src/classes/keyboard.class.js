@@ -23,6 +23,9 @@ class Keyboard {
         };
 
         // Set default keyboard properties
+        for (const name of Object.keys(this.container.dataset)) {
+            if (name.startsWith("isNext")) delete this.container.dataset[name];
+        }
         this.container.dataset.isShiftOn = false;
         this.container.dataset.isCapsLckOn = false;
         this.container.dataset.isAltOn = false;
@@ -354,10 +357,41 @@ class Keyboard {
             });
             for (const mod of ["isCtrlOn", "isAltOn", "isShiftOn"]) this.container.dataset[mod] = false;
         }, { signal: listeners.signal });
+
+        // Layouts and theme CSS can change the natural width independently
+        // of the viewport. Fit only overflowing rows and leave hidden layouts
+        // (including the key-flash theme) alone.
+        window.addEventListener("resize", () => this.fit(), {signal:listeners.signal});
+        document.fonts.ready?.then(() => { if (!listeners.signal.aborted) this.fit(); });
+        this.fit();
+    }
+    fit() {
+        const keyboard = this.container;
+        if (!keyboard.offsetWidth || keyboard.classList.contains("animation_state_1")) return;
+        keyboard.style.removeProperty("translate");
+        keyboard.style.removeProperty("scale");
+        const rects = Array.from(keyboard.querySelectorAll(".keyboard_key"), k => k.getBoundingClientRect())
+            .filter(rect => rect.width && rect.height);
+        if (!rects.length) return;
+        const left = Math.min(...rects.map(r => r.left));
+        const right = Math.max(...rects.map(r => r.right));
+        const panel = keyboard.getBoundingClientRect();
+        const files = document.getElementById("filesystem").getBoundingClientRect();
+        const start = files.width && files.left < panel.left ? Math.max(0, files.right) : 0;
+        const end = files.width && files.left > panel.left ? Math.min(innerWidth, files.left) : innerWidth;
+        if ((left >= start && right <= end) || end <= start) return;
+        const scale = Math.min(1, (end - start) / (right - left));
+        const center = panel.left + panel.width / 2;
+        const offset = (start + end) / 2 - center - ((left + right) / 2 - center) * scale;
+        keyboard.style.scale = `${scale} 1`;
+        keyboard.style.translate = `${offset}px 0`;
     }
     pressKey(key) {
-        if (this.linkedToTerm && !window.term?.[window.currentTerm]) return;
         let cmd = key.dataset.cmd || "";
+        if (!this.linkedToTerm && cmd === "\x1b") {
+            Modal.active?.close();
+            return false;
+        }
 
         // Keyboard shortcuts
         let shortcutsCat = "";
@@ -376,7 +410,8 @@ class Keyboard {
                 const name = cut.trigger.toLowerCase();
                 const trig = Object.hasOwn(aliases, name) ? aliases[name] : name;
 
-                if (cmd !== trig) return;
+                if (cmd !== trig && !(cut.type === "app" && /^TAB_[1-5]$/.test(cut.action) &&
+                    key.dataset.shift_cmd === trig)) return;
 
                 if (cut.type === "app") {
                     window.useAppShortcut(cut.action);
@@ -384,7 +419,7 @@ class Keyboard {
                 } else if (cut.type === "shell") {
                     if (!this.linkedToTerm) return;
                     const fn = cut.linebreak ? "writelr" : "write";
-                    window.term[window.currentTerm][fn](cut.action);
+                    window.term?.[window.currentTerm]?.[fn](cut.action);
                     shortcutsTriggered = true;
                 } else {
                     console.warn(`${cut.trigger} has unknown type`);
@@ -393,6 +428,7 @@ class Keyboard {
         }
 
         if (shortcutsTriggered) return false;
+        if (this.linkedToTerm && !window.term?.[window.currentTerm]) return false;
 
         // Modifiers
         const shifted = this.container.dataset.isShiftOn === "true";

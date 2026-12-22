@@ -2,6 +2,8 @@ const net = require("node:net");
 const https = require("node:https");
 const path = require("node:path");
 const semver = require("semver");
+// Set only when there is an approved release channel for this fork.
+const releaseRepository = null;
 
 function json(host, resource, localAddress) {
     return new Promise((resolve, reject) => {
@@ -43,9 +45,12 @@ class Network {
         const settings = this.profile.settings;
         if (!settings.onlineServices) return null;
         if (kind === "update") {
-            const release = await json("api.github.com", "/repos/GitSquared/edex-ui/releases/latest");
+            if (!releaseRepository) return null;
+            const release = await json("api.github.com", `/repos/${releaseRepository}/releases/latest`);
             const next = semver.valid(release.tag_name);
-            return next && semver.gt(next, require("electron").app.getVersion()) ? next : null;
+            if (!next || !semver.gt(next, require("electron").app.getVersion())) return null;
+            this.release = `https://github.com/${releaseRepository}/releases/latest`;
+            return next;
         }
         if (!net.isIPv4(localAddress)) throw Error("No IPv4 address");
         if (kind === "ip") {

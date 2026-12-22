@@ -1,6 +1,5 @@
 class FuzzyFinder {
     constructor() {
-        window.keyboard.detach();
         this.disp = new Modal({
             type: "custom", title: "Fuzzy cwd file search",
             html: `<input type="search" id="fuzzyFinder" placeholder="Search file in cwd..." />
@@ -8,7 +7,6 @@ class FuzzyFinder {
             buttons: [{label: "Select", action: () => this.submit()}]
         }, () => {
             delete window.activeFuzzyFinder;
-            window.restoreInput();
         });
         this.input = document.getElementById("fuzzyFinder");
         this.results = document.getElementById("fuzzyFinder-results");

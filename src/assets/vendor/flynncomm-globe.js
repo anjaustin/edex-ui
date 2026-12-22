@@ -1,10 +1,10 @@
 /**
-* This is a fork of the Encom Globe by Rob "arscan" Scanlon (https://robscanlon.com)
-* Original Source: https://github.com/arscan/encom-globe
+* FLYNNCOMM Globe is eDEX-UI's fork of the globe by Rob "arscan" Scanlon (https://robscanlon.com).
+* Upstream repository metadata: https://api.github.com/repositories/17576348
 **/
 (function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){var a=typeof require=="function"&&require;if(!u&&a)return a(o,!0);if(i)return i(o,!0);throw new Error("Cannot find module '"+o+"'")}var f=n[o]={exports:{}};t[o][0].call(f.exports,function(e){var n=t[o][1][e];return s(n?n:e)},f,f.exports,e,t,n,r)}return n[o].exports}var i=typeof require=="function"&&require;for(var o=0;o<r.length;o++)s(r[o]);return s})({1:[function(require,module,exports){
-window.ENCOM = (window.ENCOM || {});
-window.ENCOM.Globe = require('./src/Globe.js');
+window.FLYNNCOMM = (window.FLYNNCOMM || {});
+window.FLYNNCOMM.Globe = require('./src/Globe.js');
 
 
 },{"./src/Globe.js":15}],2:[function(require,module,exports){
@@ -42100,6 +42100,7 @@ Globe.prototype.addPin = function(lat, lon, text, altitude){
 
     var pin = new Pin(lat, lon, text, altitude, this.scene, this.smokeProvider, opts);
 
+    pin.owner = this;
     this.pins.push(pin);
 
     // lets add quadtree stuff
@@ -42149,10 +42150,7 @@ Globe.prototype.addPin = function(lat, lon, text, altitude){
     }
 
     if(this.pins.length > this.maxPins){
-        var oldPin = this.pins.shift();
-        this.quadtree.removeObject(oldPin);
-        oldPin.remove();
-
+        this.pins[0].remove();
     }
 
     return pin;
@@ -42177,10 +42175,11 @@ Globe.prototype.addMarker = function(lat, lon, text, connected, altitude, color)
         marker = new Marker(lat, lon, text, altitude, null, this.scene, opts);
     }
 
+    marker.owner = this;
     this.markers.push(marker);
 
     if(this.markers.length > this.maxMarkers){
-        this.markers.shift().remove();
+        this.markers[0].remove();
     }
 
     return marker;
@@ -42240,16 +42239,14 @@ Globe.prototype.setMaxPins = function(_maxPins){
     this.maxPins = _maxPins;
 
     while(this.pins.length > this.maxPins){
-        var oldPin = this.pins.shift();
-        this.quadtree.removeObject(oldPin);
-        oldPin.remove();
+        this.pins[0].remove();
     }
 };
 
 Globe.prototype.setMaxMarkers = function(_maxMarkers){
     this.maxMarkers = _maxMarkers;
     while(this.markers.length > this.maxMarkers){
-        this.markers.shift().remove();
+        this.markers[0].remove();
     }
 };
 
@@ -42260,7 +42257,9 @@ Globe.prototype.setBaseColor = function(_color){
 
 Globe.prototype.setMarkerColor = function(_color){
     this.markerColor = _color;
-    this.scene._encom_markerTexture = null;
+    var texture = this.scene._flynncomm_markerTexture;
+    if(texture && !this.markers.some(m => m.marker.material.map === texture)) texture.dispose();
+    this.scene._flynncomm_markerTexture = null;
 
 };
 
@@ -42353,13 +42352,6 @@ Globe.prototype.tick = function(){
     this.camera.lookAt( this.scene.position );
     this.renderer.render( this.scene, this.camera );
 
-    // cleanup dead pins and markers
-    while(this.pins.find(x => x.removed)) {
-        this.pins.splice(this.pins.findIndex(x => x.removed), 1);
-    }
-    while(this.markers.find(x => x.removed)) {
-        this.markers.splice(this.markers.findIndex(x => x.removed), 1);
-    }
 }
 
 module.exports = Globe;
@@ -42454,11 +42446,11 @@ var Marker = function(lat, lon, text, altitude, previous, scene, _opts){
         previousPoint = utils.mapPoint(previous.lat, previous.lon);
     }
 
-    if(!scene._encom_markerTexture){
-        scene._encom_markerTexture = createMarkerTexture(this.opts.markerColor);
+    if(!scene._flynncomm_markerTexture){
+        scene._flynncomm_markerTexture = createMarkerTexture(this.opts.markerColor);
     }
 
-    markerMaterial = new THREE.SpriteMaterial({map: scene._encom_markerTexture, opacity: .7, depthTest: true, fog: true});
+    markerMaterial = new THREE.SpriteMaterial({map: scene._flynncomm_markerTexture, opacity: .7, depthTest: true, fog: true});
     this.marker = new THREE.Sprite(markerMaterial);
 
     this.marker.scale.set(0, 0);
@@ -42588,15 +42580,16 @@ var Marker = function(lat, lon, text, altitude, previous, scene, _opts){
                 _this.geometrySplineDotted.verticesNeedUpdate = true;
             }
             if(pointList.length > 0){
-                setTimeout(update,_this.opts.drawTime/_this.opts.lineSegments);
+                _this.drawTimer = setTimeout(update,_this.opts.drawTime/_this.opts.lineSegments);
             }
 
         };
 
         update();
 
-        this.scene.add(new THREE.Line(_this.geometrySpline, materialSpline));
-        this.scene.add(new THREE.Line(_this.geometrySplineDotted, materialSplineDotted, THREE.LinePieces));
+        this.lines = [new THREE.Line(_this.geometrySpline, materialSpline),
+            new THREE.Line(_this.geometrySplineDotted, materialSplineDotted, THREE.LinePieces)];
+        this.lines.forEach(line => this.scene.add(line));
     }
 
     this.scene.add(this.marker);
@@ -42604,39 +42597,35 @@ var Marker = function(lat, lon, text, altitude, previous, scene, _opts){
 
 };
 
+Marker.prototype.disconnect = function(){
+    clearTimeout(this.drawTimer);
+    if(this.previous) this.previous.next = this.previous.next.filter(m => m !== this);
+    this.previous = null;
+    for(const line of this.lines || []){
+        this.scene.remove(line);
+        line.geometry.dispose();
+        line.material.dispose();
+    }
+    this.lines = [];
+};
+
 Marker.prototype.remove = function(){
-    var x = 0;
-    var _this = this;
-
-    var update = function(ref){
-
-        for(var i = 0; i< x; i++){
-            ref.geometrySpline.vertices[i].set(ref.geometrySpline.vertices[i+1]);
-            ref.geometrySplineDotted.vertices[i].set(ref.geometrySplineDotted.vertices[i+1]);
-            ref.geometrySpline.verticesNeedUpdate = true;
-            ref.geometrySplineDotted.verticesNeedUpdate = true;
-        }
-
-        x++;
-        if(x < ref.geometrySpline.vertices.length){
-            setTimeout(function(){update(ref)}, _this.opts.drawTime/_this.opts.lineSegments)
-        } else {
-            _this.scene.remove(ref.geometrySpline);
-            _this.scene.remove(ref.geometrySplineDotted);
-        }
-    }
-
-    for(var j = 0; j< _this.next.length; j++){
-        (function(k){
-            update(_this.next[k]);
-        })(j);
-    }
-
-    _this.scene.remove(_this.marker);
-    _this.scene.remove(_this.labelSprite);
-
-    _this.removed = true;
-
+    if(this.removed) return;
+    this.removed = true;
+    this.disconnect();
+    for(const next of this.next) next.disconnect();
+    this.scene.remove(this.marker);
+    this.scene.remove(this.labelSprite);
+    this.labelSprite.material.map.dispose();
+    this.labelSprite.material.dispose();
+    this.marker.material.dispose();
+    const markers = this.owner.markers;
+    const index = markers.indexOf(this);
+    if(index >= 0) markers.splice(index, 1);
+    // The scene shares one marker texture until the marker color changes.
+    const texture = this.marker.material.map;
+    if(texture !== this.scene._flynncomm_markerTexture &&
+        !markers.some(m => m.marker.material.map === texture)) texture.dispose();
 };
 
 module.exports = Marker;
@@ -42875,11 +42864,20 @@ Pin.prototype.age = function(){
 };
 
 Pin.prototype.remove = function(){
+    if(this.removed) return;
+    this.removed = true;
+    this.owner.quadtree.removeObject(this);
+    var index = this.owner.pins.indexOf(this);
+    if(index >= 0) this.owner.pins.splice(index, 1);
     this.scene.remove(this.labelSprite);
     this.scene.remove(this.line);
     this.scene.remove(this.topSprite);
-
-    this.removed = true;
+    this.line.geometry.dispose();
+    this.line.material.dispose();
+    for(const sprite of [this.labelSprite, this.topSprite]){
+        sprite.material.map.dispose();
+        sprite.material.dispose();
+    }
     if(this.smokeVisible){
         this.smokeProvider.extinguish(this.smokeId);
     }

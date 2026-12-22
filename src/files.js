@@ -21,50 +21,117 @@ function byteRange(header, size) {
 // Commit only a complete, synced file. A plain rename without checking the old
 // file would silently break links and replace edits made in another editor.
 const writing = new Set();
-async function atomicWrite(file, text, previous) {
+const temporary = new Set();
+async function atomicWrite(file, text, previous, original) {
     if (writing.has(file)) throw Error("Another save is in progress for this file.");
     writing.add(file);
     try {
-        return await replaceFile(file, text, previous);
+        return await replaceFile(file, text, previous, original);
     } finally {
         writing.delete(file);
     }
 }
 
-async function replaceFile(file, text, previous) {
+const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+const conflict = "File changed on disk or has multiple links. Reopen it before saving.";
+
+// Rename can change ctime. Check identity, length, mtime and every byte,
+// requiring a stable revision throughout the read and at the pathname.
+async function verify(file, expected, bytes) {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino ||
+        stat.size !== bytes.length || stat.mtimeMs !== expected.mtimeMs || stat.mode !== expected.mode ||
+        stat.uid !== expected.uid || stat.gid !== expected.gid) return;
+    const reader = await fs.open(file, readFlags);
+    try {
+        if (!sameRevision(await reader.stat(), stat)) return;
+        const chunk = Buffer.alloc(65536);
+        for (let offset = 0; offset < bytes.length;) {
+            const {bytesRead} = await reader.read(chunk, 0, Math.min(chunk.length, bytes.length - offset));
+            if (!bytesRead || !bytes.subarray(offset, offset + bytesRead).equals(chunk.subarray(0, bytesRead))) return;
+            offset += bytesRead;
+        }
+        if (sameRevision(await fs.lstat(file), stat)) return stat;
+    } finally {
+        await reader.close();
+    }
+}
+
+async function replaceFile(file, text, previous, original) {
     const temp = path.join(path.dirname(file), `.edex-${randomUUID()}.tmp`);
+    const backup = process.platform === "win32" ? temp + ".previous" : temp;
+    const bytes = Buffer.from(text);
     const handle = await fs.open(temp, "wx", 0o600);
+    temporary.add(temp);
+    let next, cleanup = temp;
     try {
         try {
-            await handle.writeFile(text, "utf8");
+            await handle.writeFile(bytes);
             if (previous) {
                 if (process.getuid && previous.uid !== process.getuid()) throw Error("File belongs to another user.");
                 if (process.getgid && previous.gid !== (await handle.stat()).gid) {
                     await handle.chown(previous.uid, previous.gid);
                 }
                 await handle.chmod(previous.mode & 0o777);
+                if (!sameRevision(await fs.lstat(file), previous)) throw Error(conflict);
+                const source = await fs.open(file, readFlags);
+                try {
+                    if (!sameRevision(await source.stat(), previous) || previous.nlink !== 1) throw Error(conflict);
+                    original = Buffer.from(original);
+                    await require("./file-exchange").metadata?.(source.fd, handle.fd);
+                } finally {
+                    await source.close();
+                }
             }
             await handle.sync();
-            const saved = await handle.stat();
-            if (!saved.isFile() || saved.size !== Buffer.byteLength(text)) throw Error("Incomplete write");
+            next = await handle.stat();
+            if (!next.isFile() || next.size !== bytes.length) throw Error("Incomplete write");
         } finally {
             await handle.close();
         }
-        const next = await fs.lstat(temp);
-        if (previous) {
-            const current = await fs.lstat(file);
-            if (!sameRevision(current, previous) || current.nlink !== 1) {
-                throw Error("File changed on disk or has multiple links. Reopen it before saving.");
-            }
-            await fs.rename(temp, file);
-        } else {
+        if (!sameRevision(await fs.lstat(temp), next)) throw Error(conflict);
+        if (!previous) {
             await fs.link(temp, file);
+            await fs.unlink(temp);
+            cleanup = null;
+        } else {
+            const exchange = require("./file-exchange");
+            if (!sameRevision(await fs.lstat(file), previous)) throw Error(conflict);
+            await exchange.publish(temp, file, backup);
+            // From here the backup may be another writer's only copy.
+            cleanup = null;
+            let recovery = backup;
+            try {
+                const displaced = await verify(backup, previous, original);
+                if (!displaced) {
+                    if (await verify(file, next, bytes)) {
+                        await exchange.publish(backup, file, temp);
+                        recovery = temp;
+                        if (await verify(temp, next, bytes)) cleanup = temp;
+                    }
+                    throw Error(conflict);
+                }
+                const published = await verify(file, next, bytes);
+                // A writer with the old file open can still change the
+                // displaced inode while we read the newly published file.
+                if (!sameRevision(await fs.lstat(backup), displaced)) throw Error(conflict);
+                cleanup = backup;
+                if (!published) throw Error(conflict);
+                return published;
+            } catch (error) {
+                if (cleanup) throw error;
+                throw Error(`File changed while saving. Check the recovery copy at ${recovery}.`, {cause: error});
+            }
         }
-        const result = await fs.lstat(file);
-        if (result.dev !== next.dev || result.ino !== next.ino) throw Error("File changed while saving.");
+        const result = await verify(file, next, bytes);
+        if (!result) throw Error(conflict);
         return result;
     } finally {
-        await fs.rm(temp, { force: true });
+        try {
+            if (cleanup) await fs.rm(cleanup, { force: true });
+        } finally {
+            temporary.delete(temp);
+        }
     }
 }
 
@@ -139,7 +206,7 @@ class Files {
         };
         try {
             const watcher = require("node:fs").watch(dir, (_type, name) => {
-                if (!name?.startsWith(".edex-")) refresh();
+                if (!name || !temporary.has(path.join(dir, name))) refresh();
             });
             watcher.on("error", () => watcher.close());
             this.watcher = watcher;
@@ -256,11 +323,12 @@ class Files {
         entry.saving = true;
         try {
             if (entry.text === text) {
-                if (!sameRevision(await fs.lstat(entry.file), entry.stat)) throw Error("File changed on disk. Reopen it before saving.");
+                if (!sameRevision(await fs.lstat(entry.file), entry.stat) ||
+                    !await verify(entry.file, entry.stat, Buffer.from(text))) throw Error(conflict);
                 return;
             }
             await fs.access(entry.file, fs.constants.W_OK);
-            entry.stat = await atomicWrite(entry.file, text, entry.stat);
+            entry.stat = await atomicWrite(entry.file, text, entry.stat, entry.text);
             entry.text = text;
         } finally {
             entry.saving = false;

@@ -81,6 +81,17 @@ function validTheme(theme) {
             .every(font => typeof font === "string" && font.length > 0);
 }
 
+// Retain the user's font choices and legacy theme files. New installations
+// supply open fonts for the two display faces formerly bundled by upstream.
+function resolveFonts(theme, fonts) {
+    for (const key of ["font_main", "font_main_light"]) {
+        const name = theme.cssvars[key];
+        if (/^United Sans (Light|Medium)$/.test(name) && !fonts.has(name.toLowerCase().replaceAll(" ", "_") + ".woff2")) {
+            theme.cssvars[key] = name.replace("United Sans", "Rajdhani");
+        }
+    }
+}
+
 class Profile {
     constructor(dir) {
         this.dir = dir;
@@ -102,7 +113,11 @@ class Profile {
             // Keep the revision of the file we actually read, before an
             // external editor can replace it during the rest of startup.
             if (file === this.config) this.stat = await handle.stat();
-            return parseJSON(await handle.readFile());
+            if (file === this.state) this.stateStat = await handle.stat();
+            const bytes = await handle.readFile();
+            if (file === this.config) this.original = bytes;
+            if (file === this.state) this.stateBytes = bytes;
+            return parseJSON(bytes);
         } catch (error) {
             if (!(error instanceof SyntaxError) && error.code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw error;
             if (file === this.config) this.invalidSettings = true;
@@ -124,7 +139,7 @@ class Profile {
                 if (error.code !== "EEXIST") throw error;
             }
         }));
-        if (!valid) return;
+        if (!valid) return new Set(await fs.readdir(target));
         const values = Object.create(null);
         for (const file of await fs.readdir(target)) {
             if (!file.endsWith(".json")) continue;
@@ -153,9 +168,12 @@ class Profile {
     }
     async load() {
         await fs.mkdir(this.dir, {recursive: true});
-        [this.layouts, this.themes] = await Promise.all([
+        const [layouts, themes, fonts] = await Promise.all([
             this.assets("keyboards", validLayout), this.assets("themes", validTheme), this.assets("fonts")
         ]);
+        this.layouts = layouts;
+        this.themes = themes;
+        for (const theme of Object.values(themes)) resolveFonts(theme, fonts);
         this.invalidSettings = false;
         const settings = await this.read(this.config, defaults(this.dir));
         try { this.settings = validateSettings(settings, this.dir); }
@@ -174,16 +192,23 @@ class Profile {
         if (!this.themes[this.settings.theme]) this.settings.theme = "tron";
         return this;
     }
+    async saveWindowState() {
+        const text = JSON.stringify({useFullscreen: this.fullscreen});
+        this.stateStat = await atomicWrite(this.state, text, this.stateStat, this.stateBytes);
+        this.stateBytes = text;
+    }
     async save(settings) {
         if (this.invalidSettings) throw Error("Correct settings.json in an external editor and reload before saving.");
         const value = validateSettings(settings, this.dir);
         if (!this.layouts[value.keyboard] || !this.themes[value.theme]) throw Error("Unknown theme or layout");
         if (!(await fs.stat(value.cwd)).isDirectory()) throw Error("Choose an existing directory");
         await require("which")(value.shell);
-        this.stat = await atomicWrite(this.config, JSON.stringify(value, null, 4), this.stat);
+        const text = JSON.stringify(value, null, 4);
+        this.stat = await atomicWrite(this.config, text, this.stat, this.original);
+        this.original = text;
         this.settings = value;
         return value;
     }
 }
 
-module.exports = { Profile, validateSettings, validLayout, validTheme };
+module.exports = { Profile, validateSettings, validLayout, validTheme, resolveFonts };

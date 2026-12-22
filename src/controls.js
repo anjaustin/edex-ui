@@ -13,7 +13,8 @@ async function action(name, theme) {
         const buffers = {};
         for (const client of Object.values(window.term)) buffers[client.id] = await client.snapshot();
         if (window.fsDisp.dirty.size) throw Error("Save or close edited files before reloading.");
-        const accepted = await window.edex.action("reload", {active: window.currentTerm, buffers, theme});
+        const accepted = await window.edex.action("reload", {active: window.currentTerm, buffers, theme,
+            passwordMode: window.passwordMode === "true"});
         if (accepted !== false) return;
     } catch (error) {
         warn(error);
@@ -40,19 +41,6 @@ window.remakeKeyboard = name => {
     window.edex.appearance("keyboard", name).catch(warn);
 };
 
-// Settings, search and editor dialogs can overlap. Only return input to the
-// shell after the last dialog with editable fields has closed.
-window.restoreInput = () => {
-    const active = Object.values(window.modals).reverse().find(m => !m.closed && m.element.querySelector("input,textarea,select"));
-    if (active) {
-        active.focus();
-        active.element.querySelector("input,textarea,select").focus();
-    } else {
-        window.keyboard.attach();
-        window.term[window.currentTerm]?.term.focus();
-    }
-};
-
 const fields = {
     shell: "Shell executable", shellArgs: "Arguments as a JSON array", cwd: "Initial working directory",
     env: "Environment variables as a JSON object", username: "Welcome screen name",
@@ -62,7 +50,7 @@ const fields = {
     nocursor: "Hide cursor", allowWindowed: "Allow windowed mode (F11)", forceFullscreen: "Start fullscreen",
     keepGeometry: "Keep a 16:9 window", excludeThreadsFromToplist: "Group threads when identified by the OS",
     hideDotfiles: "Hide dotfiles", fsListView: "List files with details", iface: "Network interface",
-    onlineServices: "Allow ping, public IP (myexternalip.com) and GitHub update checks",
+    onlineServices: "Allow ping and public IP lookup (myexternalip.com)",
     pingAddr: "IPv4 address for the connectivity check",
     experimentalGlobeFeatures: "Plot addresses from terminal output using local GeoIP data"
 };
@@ -70,7 +58,6 @@ const numeric = new Set(["clockHours", "termFontSize", "audioVolume", "monitor"]
 const json = new Set(["shellArgs", "env"]);
 window.openSettings = async () => {
     if (document.getElementById("settingsEditor")) return;
-    window.keyboard.detach();
     const modal = new Modal({
         type: "custom", title: `eDEX-UI Settings (v${config.version})`,
         html: `<table id="settingsEditor"><tbody><tr><th>Setting</th><th>Description</th><th>Value</th></tr></tbody></table>
@@ -81,7 +68,7 @@ window.openSettings = async () => {
             {label: "Reload UI", action: () => action("reload")},
             {label: "Restart eDEX", action: () => action("restart")}
         ]
-    }, window.restoreInput);
+    });
     const interfaces = await window.si.networkInterfaces().catch(() => []);
     if (modal.closed) return;
     const table = modal.element.querySelector("tbody");

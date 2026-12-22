@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { Profile } = require("./profile");
-const { Files, atomicWrite } = require("./files");
+const { Files } = require("./files");
 const { TerminalSession, closeTerminals } = require("./terminal-session");
 const { Monitor } = require("./monitor");
 const { Network } = require("./network");
@@ -217,11 +217,13 @@ async function start({ show = true, env, webgl = true } = {}) {
                 if (!settings.allowWindowed) return;
                 profile.fullscreen = !win.isFullScreen();
                 win.setFullScreen(profile.fullscreen);
-                await atomicWrite(profile.state, JSON.stringify({useFullscreen: profile.fullscreen}), await fs.lstat(profile.state));
+                await profile.saveWindowState();
                 return;
             case "debug": contents.toggleDevTools(); return;
             case "restart": restarting = true; win.close(); return;
-            case "release": await shell.openExternal("https://github.com/GitSquared/edex-ui/releases/latest"); return;
+            case "release":
+                if (network.release && profile.settings.onlineServices) await shell.openExternal(network.release);
+                return;
             case "pauseOutput":
                 for (const terminal of sessions.values()) terminal.detach();
                 return;

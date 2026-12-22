@@ -37,8 +37,49 @@ class MediaPlayer {
         };
         media.controls = false;
         mediaControls.setAttribute("data-state", "visible");
+        const control = (element, role, label) => {
+            element.tabIndex = 0;
+            element.setAttribute("role", role);
+            element.ariaLabel = label;
+            element.addEventListener("focus", () => {
+                clearTimeout(fullscreenTimeout);
+                this.fullscreenVisible();
+            });
+            if (role === "slider") {
+                element.ariaValueMin = "0";
+                element.ariaValueMax = "100";
+                element.ariaValueNow = element === volume ? "100" : "0";
+            }
+            element.addEventListener("keydown", event => {
+                if (role === "button") {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    if (!event.repeat) element.click();
+                    return;
+                }
+                const delta = {ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1};
+                if (!Object.hasOwn(delta, event.key) && !["Home","End"].includes(event.key)) return;
+                event.preventDefault();
+                const max = element === volume ? 1 : media.duration;
+                if (!Number.isFinite(max) || max <= 0) return;
+                const value = element === volume ? media.volume : media.currentTime;
+                const next = event.key === "Home" ? 0 : event.key === "End" ? max :
+                    Math.max(0, Math.min(max, value + delta[event.key] * (element === volume ? 0.05 : 5)));
+                if (element === volume) {
+                    media.muted = false;
+                    media.volume = next;
+                } else media.currentTime = next;
+                element.ariaValueNow = String(Math.round(100 * next / max));
+            });
+        };
+        control(playpause, "button", "Play");
+        control(volumeIcon, "button", "Mute");
+        control(volume, "slider", "Volume");
+        control(progress, "slider", "Seek");
+        if (fullscreen) control(fullscreen, "button", "Enter fullscreen");
 
         this.changeButtonState = (type) => {
+            playpause.ariaLabel = media.paused || media.ended ? "Play" : "Pause";
             if (media.paused || media.ended) {
                 playpause.setAttribute("data-state", "play");
                 playpause.innerHTML = `
@@ -56,6 +97,7 @@ class MediaPlayer {
 
         this.setFullscreenData = (state) => {
             if (fullscreen === null) { return; }
+            fullscreen.ariaLabel = state ? "Exit fullscreen" : "Enter fullscreen";
             mediaContainer.setAttribute("data-fullscreen", !!state);
             fullscreen.setAttribute("data-state", !!state ? "cancel-fullscreen" : "go-fullscreen");
             const buttonIcon = !!state ? "fullscreen-exit" : "fullscreen";
@@ -80,6 +122,7 @@ class MediaPlayer {
         };
 
         this.fullscreenHidden = () => {
+            if (mediaControls.querySelector(":focus-visible")) return;
             mediaContainer.style.cursor = "none";
             mediaControls.classList.add("fullscreen_hidden");
         };
@@ -107,9 +150,7 @@ class MediaPlayer {
         this.updateVolume = x => {
             const vol = fraction(volume,x);
             if (vol == null) return;
-            volumeBar.style.clip = "rect(0px, " + ((vol * 100) / 20) + "vw,2vh,0px)";
             media.volume = vol;
-            this.updateVolumeIcon(vol);
         };
 
         this.updateVolumeIcon = (vol) => {
@@ -131,6 +172,7 @@ class MediaPlayer {
         media.addEventListener("timeupdate", () => {
             if (Number.isFinite(media.duration) && media.duration > 0) {
                 progressBar.style.width = Math.floor((media.currentTime / media.duration) * 100) + "%";
+                progress.ariaValueNow = String(Math.round(100 * media.currentTime / media.duration));
             }
             mediaTime.textContent = this.mediaTimeToHMS(media.currentTime);
         });
@@ -143,15 +185,13 @@ class MediaPlayer {
 
         volumeIcon.addEventListener("click", () => {
             media.muted = !media.muted;
-            if (media.muted) {
-                let icon = "mute";
-                volumeIcon.innerHTML = `<svg viewBox="0 0 ${icons[icon].width} ${icons[icon].height}" fill="${iconcolor}">
-                                        ${icons[icon].svg}
-                                    </svg>`;
-            } else {
-                this.updateVolumeIcon(media.volume);
-            }
         });
+        media.addEventListener("volumechange", () => {
+            volumeIcon.ariaLabel = media.muted ? "Unmute" : "Mute";
+            volume.ariaValueNow = String(Math.round(media.volume * 100));
+            volumeBar.style.clip = `rect(0px, ${media.volume * 5}vw,2vh,0px)`;
+            this.updateVolumeIcon(media.muted ? 0 : media.volume);
+        }, options);
 
         progress.addEventListener("click", function(e) {
             const pos = fraction(progress,e.clientX);

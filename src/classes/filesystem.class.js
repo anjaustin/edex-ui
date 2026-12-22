@@ -194,6 +194,14 @@ class FilesystemDisplay {
                 block.append(heading);
             });
             block.title = row.name;
+            block.tabIndex = 0;
+            block.setAttribute("role", "button");
+            block.setAttribute("aria-label", row.name);
+            block.addEventListener("keydown", e => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                if (!e.repeat) this.activate(row, e).catch(error => this.warning(error));
+            });
             block.addEventListener("click", e => this.activate(row, e).catch(error => this.warning(error)));
             nodes.append(block);
         }
@@ -298,7 +306,6 @@ class FilesystemDisplay {
         }, () => {
             this.dirty.delete(file.id);
             release();
-            window.restoreInput();
         });
         const field = modal.element.querySelector("textarea");
         const status = modal.element.querySelector('[role="status"]');
@@ -315,7 +322,7 @@ class FilesystemDisplay {
             track();
             status.textContent = changed() ? "Unsaved changes" : "";
         });
-        window.keyboard.detach();
+        field.setAttribute("aria-label", name);
         field.focus();
         async function save() {
             if (saving) return;
@@ -345,7 +352,7 @@ class FilesystemDisplay {
             let html;
             switch (block.type) {
                 case "image":
-                    html = `<img class="fsDisp_mediaDisp" src="${url}" draggable="false">`;
+                    html = `<img class="fsDisp_mediaDisp" draggable="false"><h5 role="status" hidden></h5>`;
                     break;
                 case "audio":
                     html = `<div>
@@ -426,6 +433,17 @@ class FilesystemDisplay {
                 title: block.name,
                 html
             }, () => { player?.dispose(); release(); });
+            if (block.type === "image") {
+                const image = newModal.element.querySelector("img");
+                image.alt = block.name;
+                image.addEventListener("error", () => {
+                    image.hidden = true;
+                    const status = newModal.element.querySelector('[role="status"]');
+                    status.hidden = false;
+                    status.textContent = "Cannot display this image. The file may be damaged or unsupported.";
+                }, {once:true});
+                image.src = url;
+            }
             if (block.type === "audio" || block.type === "video") {
                 player = new MediaPlayer({
                     modalId: newModal.id,

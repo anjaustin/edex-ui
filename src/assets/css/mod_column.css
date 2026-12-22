@@ -19,6 +19,30 @@ section.mod_column.activated {
     opacity: 1;
 }
 
+/* Keep titles and live values on a shared baseline when they fit. Let the
+   value take a second line instead of painting it back over the title. */
+section.mod_column :is(#mod_cpuinfo_innercontainer, #mod_ramwatcher_inner,
+    #mod_netstat_inner, #mod_toplist, #mod_globe_innercontainer, #mod_conninfo_innercontainer) > h1:first-child,
+section.mod_column :is(#mod_globe_innercontainer, #mod_conninfo_innercontainer) > h2 {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 0.5vh;
+    margin-bottom: 0.25vh;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+
+    & > i {
+        position: static;
+        margin-left: auto;
+        width: auto;
+        max-width: 100%;
+    }
+}
+section.mod_column div#mod_netstat_innercontainer {
+    top: 0;
+}
+
 section.mod_column > h3.title {
     top: 0.74vh;
     width: 14.8%;

@@ -1,0 +1,16 @@
+The following fonts are distributed under the SIL Open Font License 1.1
+in OFL.txt. The individual font files retain their original metadata.
+
+rajdhani_light.woff2 and rajdhani_medium.woff2
+Rajdhani, Copyright (c) 2014 Indian Type Foundry (info@indiantypefoundry.com).
+Unmodified Latin normal 300 and 500 faces from @fontsource/rajdhani 5.3.1.
+
+fira_mono.woff2 (FuraMono NF, version 3.111)
+Digitized data copyright © 2012-2014, The Mozilla Foundation and Telefonica S.A.
+
+fira_code.woff2 (Fira Code, version 1.207)
+Copyright 2012-2015 The Fira Code Project Authors (https://github.com/tonsky/FiraCode).
+
+Legacy themes may use locally installed United Sans Light and Medium,
+Copyright 2006 House Industries/Brand Design Co., Inc. All Rights Reserved.
+Those fonts are excluded from these builds.

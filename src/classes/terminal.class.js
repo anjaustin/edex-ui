@@ -3,6 +3,7 @@ const { FitAddon } = require("@xterm/addon-fit");
 const { SerializeAddon } = require("@xterm/addon-serialize");
 const { WebglAddon } = require("@xterm/addon-webgl");
 const color = require("color").default;
+const terminalState = require("../terminal-state");
 
 function palette(theme) {
     const terminal = theme.terminal;
@@ -49,7 +50,10 @@ class Terminal {
         term.loadAddon(this.fitAddon);
         this.serializer = new SerializeAddon();
         term.loadAddon(this.serializer);
-        if (snapshot) this.restored = new Promise(resolve => term.write(snapshot.text, resolve));
+        if (snapshot) this.restored = new Promise(resolve => term.write(snapshot.text, resolve)).then(() => {
+            terminalState.apply(term, snapshot.state);
+            term.refresh(0, term.rows - 1);
+        });
         else if (slot === 0) term.writeln(`\x1b[1mWelcome to eDEX-UI v${window.profile.version} - Electron v${window.profile.electron}\x1b[0m`);
         term.open(document.getElementById(`terminal${slot}`));
         if (ligatures) {
@@ -79,7 +83,8 @@ class Terminal {
     async snapshot() {
         // Wait for xterm to finish parsing the last chunk from the PTY.
         await new Promise(resolve => this.term.write("", resolve));
-        return {cols: this.term.cols, rows: this.term.rows, text: this.serializer.serialize()};
+        return {cols: this.term.cols, rows: this.term.rows, text: this.serializer.serialize(),
+            state: terminalState.capture(this.term)};
     }
     receive(type, value, receipt) {
         if (type === "data") {
@@ -99,7 +104,20 @@ class Terminal {
         } else if (type === "process") this.onprocesschange?.(value);
         else if (type === "exit") this.onclose?.();
     }
-    fit() { this.fitAddon.fit(); }
+    fit() {
+        // The focus theme offsets the screen inside the terminal. Reserve
+        // the inset in the addon's available height, including fractional px.
+        const element = this.term.element;
+        const screen = element?.querySelector(".xterm-screen");
+        if (screen) {
+            const top = parseFloat(getComputedStyle(screen).top);
+            if (top > 0 || this.inset) {
+                this.inset = top > 0;
+                element.style.paddingBottom = this.inset ? `${Math.ceil(top)}px` : "";
+            }
+        }
+        this.fitAddon.fit();
+    }
     resendCWD() { if (this.cwd) this.oncwdchange(this.cwd, this.detached); }
     write(data) { window.edex.input(this.id, data); }
     writelr(data) { this.write(data + "\r"); }
