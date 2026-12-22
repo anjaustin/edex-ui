@@ -12,7 +12,7 @@
     "tty",
     "terminal"
   ],
-  "main": "src/_boot.js",
+  "main": "src/main.js",
   "engines": {
     "node": ">=22.22.2"
   },

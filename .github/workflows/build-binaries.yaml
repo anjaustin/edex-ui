@@ -45,6 +45,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           xvfb-run -a npm run smoke -- --video --cancel-reload --invalid-profile
+          xvfb-run -a node test-support/packaged.cjs --source
           xvfb-run -a node test-support/run-smoke.cjs --immediate-exit
           xvfb-run -a node test-support/run-smoke.cjs --failed-exit
           xvfb-run -a node test-support/run-smoke.cjs --dash
@@ -54,6 +55,8 @@ jobs:
           npm run smoke -- --video --cancel-reload --invalid-profile
           node test-support/run-smoke.cjs --immediate-exit
           node test-support/run-smoke.cjs --failed-exit
+      - if: runner.os == 'macOS'
+        run: node test-support/packaged.cjs --source
       - if: matrix.os == 'macos-15'
         run: |
           node test-support/run-smoke.cjs --themes

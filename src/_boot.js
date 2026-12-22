@@ -246,15 +246,4 @@ async function start({ show = true, env, webgl = true } = {}) {
     return win;
 }
 
-if (require.main === module) {
-    if (!app.requestSingleInstanceLock()) app.quit();
-    else {
-        app.on("window-all-closed", () => app.quit());
-        start().catch(error => {
-            console.error(error);
-            dialog.showErrorBox("eDEX-UI could not start", `${error.message}\nSettings: ${app.getPath("userData")}`);
-            app.quit();
-        });
-    }
-}
 module.exports = { start };
