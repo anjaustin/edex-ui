@@ -1705,6 +1705,48 @@ test('Reload: simultaneous requests share a single in-place transition', async t
     assert.equal(w.profile.revision,2);
 });
 
+for (const initial of ['Fira Mono', 'Fira Code']) {
+    test(`Terminal: register ligatures only for Fira Code, starting in ${initial}`, t => {
+        const {w,load,deps} = ui(t);
+        const joiners = new Map();
+        let nextId = 0;
+        class XTerm {
+            constructor(options) { this.options = options; }
+            open() { this.opened = true; }
+            registerCharacterJoiner(handler) {
+                assert.ok(this.opened);
+                joiners.set(nextId,handler);
+                return nextId++;
+            }
+            deregisterCharacterJoiner(id) { assert.ok(joiners.delete(id)); }
+            loadAddon() {}
+            writeln() {}
+            onData() {}
+            onBinary() {}
+            onResize() {}
+        }
+        deps['@xterm/xterm'] = {Terminal:XTerm};
+        deps['@xterm/addon-fit'] = {FitAddon:class { fit() {} }};
+        deps['@xterm/addon-webgl'] = {WebglAddon:class { onContextLoss() {} }};
+        deps.color = require('color');
+        w.theme.terminal = {fontFamily:initial};
+        const {Terminal} = load('terminal');
+        const client = new Terminal(w.document.getElementById('main_shell'));
+        assert.equal(joiners.size,Number(initial === 'Fira Code'));
+        for (const font of ['Fira Code','Fira Code','Fira Mono','Other','Fira Code','Fira Mono']) {
+            w.theme.terminal.fontFamily = font;
+            client.applyTheme();
+            assert.equal(joiners.size,Number(font === 'Fira Code'));
+            if (joiners.size) {
+                const [join] = joiners.values();
+                assert.deepEqual(structuredClone(join('😃 === !== => -> <= >= :: && || == != !')),
+                    [[3,6],[7,10],[11,13],[14,16],[17,19],[20,22],[23,25],[26,28],[29,31],[32,34],[35,37]]);
+            }
+        }
+        assert.equal(nextId,2); // Includes ID zero; no duplicate on same-font refresh.
+    });
+}
+
 // Drive the actual renderer refresh and terminal appearance implementation with
 // an xterm parser. Chromium smoke tests also exercise sizing and the native PTY.
 const firstLine = term => term.buffer.active.getLine(0).translateToString(true);

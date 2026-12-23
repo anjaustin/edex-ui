@@ -3,6 +3,11 @@ const { FitAddon } = require("@xterm/addon-fit");
 const { WebglAddon } = require("@xterm/addon-webgl");
 const color = require("color").default;
 
+function joinLigatures(text) {
+    return Array.from(text.matchAll(/(?:===?|!==?|=>|->|<=|>=|::|&&|\|\|)/g),
+        match => [match.index, match.index + match[0].length]);
+}
+
 function palette(theme) {
     const terminal = theme.terminal;
     const target = color.rgb(theme.r, theme.g, theme.b);
@@ -40,7 +45,17 @@ class Terminal {
     }
     applyTheme() {
         this.term.options = this.appearance();
+        this.syncLigatures();
         this.fit();
+    }
+    syncLigatures() {
+        // Even a joiner that returns no ranges makes xterm scan each rendered row.
+        if (this.term.options.fontFamily === "Fira Code") {
+            this.ligatureJoiner ??= this.term.registerCharacterJoiner(joinLigatures);
+        } else if (this.ligatureJoiner !== undefined) {
+            this.term.deregisterCharacterJoiner(this.ligatureJoiner);
+            this.ligatureJoiner = undefined;
+        }
     }
     constructor(host) {
         this.oncwdchange = () => {};
@@ -49,9 +64,7 @@ class Terminal {
         term.loadAddon(this.fitAddon);
         term.writeln(`\x1b[1mWelcome to eDEX-UI v${window.profile.version} - Electron v${window.profile.electron}\x1b[0m`);
         term.open(host);
-        term.registerCharacterJoiner(text => term.options.fontFamily === "Fira Code" ?
-            Array.from(text.matchAll(/(?:===?|!==?|=>|->|<=|>=|::|&&|\|\|)/g),
-                match => [match.index, match.index + match[0].length]) : []);
+        this.syncLigatures();
         try {
             const webgl = new WebglAddon();
             webgl.onContextLoss(() => webgl.dispose());
