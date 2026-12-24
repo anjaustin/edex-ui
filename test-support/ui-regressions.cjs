@@ -78,6 +78,38 @@ module.exports = async ({wc,js,wait,screen,cwd,root,checkShell}) => {
 
     const config = path.join(root,"settings.json");
     const disk = async () => JSON.parse(await fs.readFile(config,"utf8"));
+    await js(`(async () => {
+        await openSettings();
+        const loading = reloadUI();
+        const user = document.getElementById("settingsEditor-username");
+        user.value = "typed during reload";
+        user.dispatchEvent(new Event("input",{bubbles:true}));
+        await loading;
+        Modal.active.close();
+        await writeSettingsFile();
+    })()`);
+    assert.equal((await disk()).username,"typed during reload");
+    await js("Modal.active.close()");
+    await wait("!document.getElementById('settingsEditor')");
+    await js("openSettings()");
+    const external = {...await disk(),username:"other editor",audioVolume:0.5,extraField:"keep"};
+    await fs.writeFile(config,JSON.stringify(external));
+    await js(`(async () => {
+        const loading = reloadUI();
+        document.getElementById("settingsEditor-username").value = "merged";
+        await loading;
+        Modal.active.close();
+        await writeSettingsFile();
+        const merge = [...Modal.active.element.querySelectorAll("button")].find(b => b.textContent === "Merge disk changes");
+        merge.click();
+    })()`);
+    assert.deepEqual(await disk(),external);
+    assert.match(await js("document.getElementById('settingsEditorStatus').textContent"),/username/);
+    await js("writeSettingsFile()");
+    assert.deepEqual(await disk(),{...external,username:"merged"});
+    await js("Modal.active.close()");
+    await wait("!document.getElementById('settingsEditor')");
+    console.log("Reload retained the late edit; explicit merge preserved the other editor's unchanged fields");
     const edits = await js(`(async () => {
         await openSettings();
         const user=document.getElementById("settingsEditor-username");

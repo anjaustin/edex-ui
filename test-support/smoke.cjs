@@ -501,6 +501,27 @@ async function run() {
     await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
     await js("fsDisp.toggleListview(); fsDisp.filesContainer.scrollTop = fsDisp.filesContainer.scrollHeight");
     await wait(`fsDisp.filesContainer.textContent.includes("item-0999.unknown")`);
+    if (process.argv.includes("--themes")) {
+        wc.setBackgroundThrottling(false);
+        assert.equal(await js(`getComputedStyle(fsDisp.filesContainer).gridTemplateColumns.split(" ").length`),1);
+        await js("fsDisp.filesContainer.scrollTop = 0");
+        await wait("fsDisp.first === 0");
+        const row = `fsDisp.filesContainer.querySelector('[aria-label="item-0011.unknown"]')`;
+        const scroll = await js(`(() => {
+            const list = fsDisp.filesContainer;
+            const item = ${row};
+            item.focus({preventScroll:true});
+            list.scrollTop = item.offsetTop - list.clientHeight / 2;
+            return [list.scrollTop,item.offsetTop,list.clientHeight,document.activeElement === item];
+        })()`);
+        assert.ok(scroll[0] > 0 && scroll[3],`Scroll and focus: ${scroll}`);
+        await js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+        await wait("fsDisp.first > 0");
+        assert.ok(await js(`document.activeElement === ${row}`));
+        await js("fsDisp.readFS(fsDisp.dirpath,true)");
+        assert.ok(await js(`document.activeElement === ${row}`));
+        await js("term.term.focus()");
+    }
     await js(`fsDisp.readFS(${JSON.stringify(cwd)})`);
     // Keep a real program waiting for input on the alternate screen across
     // a theme change. Check both buffers, including the original scrollback.
@@ -539,7 +560,6 @@ async function run() {
     await wait(`${screen}.includes("RELOAD-ready")`);
     console.log("Theme change retained the original terminal, input route and scrollback");
     if (process.argv.includes("--themes")) {
-        wc.setBackgroundThrottling(false);
         win.setAspectRatio(0);
         // The new viewport is readable before Chromium delivers the resize
         // event. Sample the next rendered frame after the fit handlers run.
@@ -645,6 +665,7 @@ async function run() {
         for (const [width,height] of [[1024,768],[1024,767],[1280,1023],[1280,720]]) {
             await resize(width,height);
             await checkBounds(width,height);
+            assert.ok(await js("fsDisp.filesContainer.clientWidth && fsDisp.filesContainer.childElementCount"));
             for (const name of layouts) {
                 assert.equal(await js(`(() => {
                     const name = ${JSON.stringify(name)};
@@ -664,6 +685,21 @@ async function run() {
             })()`),true,`Traffic title and rate at ${width}×${height}`);
         }
         console.log(`Loaded ${themes.length} themes and rebuilt ${layouts.length} keyboards in Chromium`);
+        await js(`fsDisp.openFile(fsDisp.cwd.find(row => row.name === "A.txt"))`);
+        for (const [width,height] of [[540,960],[720,960],[1000,800],[1280,720]]) {
+            await resize(width,height);
+            const inside = await js(`(() => {
+                const pane = Modal.active.element;
+                const controls = [pane,pane.querySelector("textarea"),...pane.querySelectorAll("button")];
+                return fsDisp.filesContainer.clientWidth > 0 && controls.every(control => {
+                    const r = control.getBoundingClientRect();
+                    return r.width && r.height && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+                });
+            })()`);
+            assert.ok(inside,`Filesystem and editor at ${width}×${height}`);
+        }
+        await js("Modal.active.close()");
+        await wait(`!document.querySelector(".modal_popup textarea")`);
     }
     if (process.argv.includes("--cancel-reload")) {
         // Also test the window manager's close path. Exercise Chromium's
@@ -688,8 +724,40 @@ async function run() {
             assert.equal(await Promise.race([closed, kept]), "kept");
             assert.equal(await js(`document.querySelector(".modal_popup textarea").value`), "close pending");
             assert.equal(await js("fsDisp.dirty.size"), 1);
-            win.close();
-            await closed;
+            // Race another editor with the real OS exchange. Hold verification
+            // until close has been requested; Discard must wait for rollback.
+            const exchange = require(archive ? path.join(archive, "src/file-exchange") : "../src/file-exchange");
+            const publish = exchange.publish;
+            const swapped = Promise.withResolvers(), resume = Promise.withResolvers();
+            const file = path.join(cwd,"B.txt");
+            let exchanges = 0;
+            exchange.publish = async (...args) => {
+                if (args[1] !== file || ++exchanges > 1) return publish(...args);
+                fs.writeFileSync(file,"outside edit");
+                await publish(...args);
+                swapped.resolve();
+                await resume.promise;
+            };
+            try {
+                await js(`(async () => {
+                    await fsDisp.openFile(fsDisp.cwd.find(row => row.name === "B.txt"));
+                    const pane = Modal.active.element, field = pane.querySelector("textarea");
+                    field.value = "local edit";
+                    field.dispatchEvent(new Event("input"));
+                    pane.querySelector("button").click();
+                })()`);
+                await swapped.promise;
+                win.close();
+                assert.equal(win.isDestroyed(),false);
+                resume.resolve();
+                await closed;
+            } finally {
+                resume.resolve();
+                exchange.publish = publish;
+            }
+            assert.equal(exchanges,2);
+            assert.equal(fs.readFileSync(file,"utf8"),"outside edit");
+            assert.ok(!fs.readdirSync(cwd).some(name=>name.startsWith(".edex-")));
             assert.equal(choices.length, 2);
             for (const choice of choices) {
                 assert.deepEqual(choice.buttons, ["Keep editing", "Discard"]);
@@ -700,7 +768,7 @@ async function run() {
         } finally {
             dialog.showMessageBoxSync = prompt;
         }
-        console.log("Window close kept the pending edit, then discarded it only on explicit confirmation");
+        console.log("Window close preserved the pending edit, waited for rollback and discarded drafts only on confirmation");
     }
 }
 

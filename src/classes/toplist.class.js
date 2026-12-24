@@ -113,7 +113,8 @@ class Toplist {
 
         function updateProcessList(list) {
             const now = Date.now();
-            for (const proc of list) proc.runtime = now - Date.parse(proc.started);
+            // A displayed local time can occur twice when daylight saving ends.
+            for (const proc of list) proc.runtime = now - (proc.startedMs ?? Date.parse(proc.started));
             const direction = ascending ? 1 : -1;
             list.sort((a, b) => {
                 switch (sortKey) {
@@ -123,7 +124,7 @@ class Toplist {
                     case "CPU": return direction * (a.cpu - b.cpu);
                     case "Memory": return direction * (a.mem - b.mem);
                     case "State": return direction * (a.state || "").localeCompare(b.state || "");
-                    case "Started": return direction * (Date.parse(a.started) - Date.parse(b.started));
+                    case "Started": return direction * (b.runtime - a.runtime);
                     case "Runtime": return direction * (a.runtime - b.runtime);
                     default: return b.cpu - a.cpu || b.mem - a.mem;
                 }

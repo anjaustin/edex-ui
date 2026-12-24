@@ -14,20 +14,32 @@ class Keyboard {
             key.classList.add(pressed ? "active" : "blink");
             if (!pressed) key.blinkTimeout = setTimeout(() => key.classList.remove("blink"), 100);
         };
-        this.dispose = () => {
-            listeners.abort();
+        const releaseKeys = () => {
+            touches.clear();
             this.container.querySelectorAll(".keyboard_key").forEach(key => {
                 clearTimeout(key.blinkTimeout);
                 clearTimeout(key.holdTimeout);
                 clearInterval(key.holdInterval);
+                key.classList.remove("active", "blink");
             });
+            for (const mod of ["isCtrlOn", "isAltOn", "isShiftOn"]) this.container.dataset[mod] = false;
+            for (const name of Object.keys(this.container.dataset)) {
+                if (name.startsWith("isNext")) delete this.container.dataset[name];
+            }
+        };
+        this.dispose = () => {
+            listeners.abort();
+            releaseKeys();
         };
 
         this.linkedToTerm = true;
+        const target = () => this.linkedToTerm ? window.term : document.activeElement;
         this.detach = () => {
+            releaseKeys();
             this.linkedToTerm = false;
         };
         this.attach = () => {
+            releaseKeys();
             this.linkedToTerm = true;
         };
 
@@ -132,6 +144,12 @@ class Keyboard {
                     }
                 });
 
+                // Only translate the conventional layout keys. Literal Ctrl+H
+                // and custom sequences on other keys keep their original bytes.
+                if (keyObj.name === "BACK" && keyObj.cmd === "\b") key.dataset.special = "backspace";
+                if (keyObj.name.startsWith("ARROW_") && /^\x1bO[ABCD]$/.test(key.dataset.cmd)) {
+                    key.dataset.special = "arrow";
+                }
                 rowElement.appendChild(key);
             });
         });
@@ -174,10 +192,16 @@ class Keyboard {
                                 this.container.dataset.isAltOn = "true";
                             }
                         } else {
+                            const owner = target();
                             const repeat = this.pressKey(key);
-                            if (repeat !== false && this.container.dataset.isCtrlOn !== "true" && !key.dataset.cmd.startsWith("ESCAPED|-- ")) {
+                            if (owner && owner === target() && repeat !== false &&
+                                this.container.dataset.isCtrlOn !== "true" && !key.dataset.cmd.startsWith("ESCAPED|-- ")) {
+                                clearTimeout(key.holdTimeout);
+                                clearInterval(key.holdInterval);
                                 key.holdTimeout = setTimeout(() => {
-                                    key.holdInterval = setInterval(() => this.pressKey(key), 70);
+                                    key.holdInterval = setInterval(() => {
+                                        if (owner !== target() || this.pressKey(key) === false) clearInterval(key.holdInterval);
+                                    }, 70);
                                 }, 400);
                             }
                         }
@@ -316,17 +340,8 @@ class Keyboard {
             if (e.key === "Enter") window.audioManager.granted.play();
         }, { signal: listeners.signal });
 
-        window.addEventListener("blur", () => {
-            touches.clear();
-            this.container.querySelectorAll(".keyboard_key").forEach(key => {
-                clearTimeout(key.holdTimeout);
-                clearInterval(key.holdInterval);
-                if (!key.classList.contains("active")) return;
-                key.setAttribute("class", key.getAttribute("class").replace("active", ""));
-                key.onmouseup({preventDefault: () => {return true}});
-            });
-            for (const mod of ["isCtrlOn", "isAltOn", "isShiftOn"]) this.container.dataset[mod] = false;
-        }, { signal: listeners.signal });
+        window.addEventListener("blur", releaseKeys, { signal: listeners.signal });
+        document.addEventListener("focusout", releaseKeys, { signal: listeners.signal });
 
         // Layouts and theme CSS can change the natural width independently
         // of the viewport. Fit only overflowing rows and leave hidden layouts
@@ -541,6 +556,15 @@ class Keyboard {
 
 
         if (this.linkedToTerm) {
+            const ctrl = this.container.dataset.isCtrlOn === "true";
+            const alt = this.container.dataset.isAltOn === "true";
+            if (cmd === key.dataset.cmd && key.dataset.special === "backspace") {
+                cmd = (alt ? "\x1b" : "") + (ctrl ? "\b" : "\x7f");
+            } else if (cmd === key.dataset.cmd && key.dataset.special === "arrow") {
+                const modifiers = Number(shifted) + 2 * Number(alt) + 4 * Number(ctrl);
+                if (modifiers) cmd = `\x1b[1;${modifiers + 1}${cmd.at(-1)}`;
+                else if (!window.term.term.modes?.applicationCursorKeysMode) cmd = "\x1b[" + cmd.at(-1);
+            }
             window.term.write(cmd);
         } else {
             this.editField(document.activeElement, cmd);

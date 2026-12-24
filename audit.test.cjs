@@ -475,6 +475,53 @@ test('Search: choosing a result waits for the explicit Insert path action', t =>
     action.click();
     assert.deepEqual(input,["'/work/folder'"]);
 });
+test('Search: reopening during the exit animation binds only the new input', t => {
+    const {w,doc,display,input} = ui(t);
+    display.cwd = [{name:'apple',path:'/apple'},{name:'pear',path:'/pear'}];
+    w.useAppShortcut('FUZZY_SEARCH');
+    const old = w.activeFuzzyFinder;
+    old.disp.close();
+    w.useAppShortcut('FUZZY_SEARCH');
+    const fresh = w.activeFuzzyFinder;
+    assert.ok(old.input.isConnected);
+    assert.equal(doc.querySelectorAll('#fuzzyFinder').length,1);
+    assert.equal(doc.querySelector('#fuzzyFinder'),fresh.input);
+    assert.equal(doc.querySelector('#fuzzyFinder-results'),fresh.results);
+    assert.equal(doc.activeElement,fresh.input);
+    old.submit();
+    fresh.input.value = 'pear';
+    fresh.input.dispatchEvent(new w.Event('input'));
+    fresh.submit();
+    assert.deepEqual(input,["'/pear'"]);
+});
+test('Search: a pending navigation, changed directory and hidden selection cannot insert stale paths', async t => {
+    const {w,display,input,bridge} = ui(t);
+    const read = pending();
+    display.cwd = [{name:'apple',path:'/a/apple'}];
+    w.useAppShortcut('FUZZY_SEARCH');
+    const finder = w.activeFuzzyFinder;
+    bridge.list = () => read.promise;
+    const loading = display.readFS('/b');
+    finder.submit();
+    read.release({parent:'/',entries:[{name:'berry',path:'/b/berry',type:'file',hidden:true}]});
+    await loading;
+    assert.equal(finder.matches[0].name,'berry');
+    assert.equal(finder.selected,-1);
+    finder.submit();
+    finder.select(0);
+    display.toggleHidedotfiles();
+    finder.submit();
+    assert.equal(finder.matches.length,0);
+    assert.deepEqual(input,[]);
+    display.toggleHidedotfiles();
+    finder.input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowDown'}));
+    await display.readFS('/b',true);
+    finder.submit();
+    assert.deepEqual(input,[]);
+    finder.input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowUp'}));
+    finder.submit();
+    assert.deepEqual(input,["'/b/berry'"]);
+});
 test('Settings: newer edits remain dirty after a deferred save; reload, restart and close are guarded', async t => {
     const {w,doc,bridge} = ui(t);
     const hold = pending(), called = [];
@@ -519,7 +566,31 @@ test('Settings: newer edits remain dirty after a deferred save; reload, restart 
     assert.equal(blocked(),false);
     assert.match(status.textContent,/Settings saved/);
 });
-test('Settings: editing a clean form during refresh keeps the draft and original revision', async t => {
+test('Settings: an edit made during an unchanged refresh can be saved to the same disk revision', async t => {
+    const {w,doc,bridge} = ui(t);
+    const p = await profile(t);
+    const hold = pending();
+    bridge.refresh = () => hold.promise;
+    bridge.settings = async (data,revision) => ({
+        settings:await p.save({...data,shell:process.execPath},revision),revision:p.revision
+    });
+    await w.openSettings();
+    const refresh = w.reloadUI();
+    const field = doc.querySelector('#settingsEditor-username');
+    field.value = 'typed during reload';
+    await p.load();
+    hold.release({...w.profile,revision:p.revision});
+    await refresh;
+    assert.equal(p.revision,1);
+    w.Modal.active.close();
+    await w.writeSettingsFile();
+    assert.match(doc.querySelector('#settingsEditorStatus').textContent,/Settings saved/);
+    assert.equal(JSON.parse(readFileSync(p.config)).username,field.value);
+    const revision = p.revision;
+    await p.load();
+    assert.equal(p.revision,revision);
+});
+test('Settings: editing during an external change keeps the original revision until an explicit merge', async t => {
     const {w,doc,bridge} = ui(t);
     await w.openSettings();
     const hold = pending();
@@ -527,12 +598,55 @@ test('Settings: editing a clean form during refresh keeps the draft and original
     const refresh = w.reloadUI();
     const field = doc.querySelector('#settingsEditor-username');
     field.value = 'late';
-    hold.release({...w.profile,revision:2});
+    hold.release({...w.profile,revision:2,settings:{...w.settings,username:'outside',audioVolume:0.25,custom:'retain'}});
     await refresh;
     assert.ok(field.isConnected);
     assert.equal(field.value,'late');
     assert.equal(w.profile.revision,1);
     assert.match(doc.body.textContent,/draft is still open/);
+    w.Modal.active.close();
+    const changes = [];
+    bridge.settings = async (data,revision) => {
+        changes.push([data.username,data.audioVolume,data.custom,revision]);
+        return {settings:data,revision:3};
+    };
+    await w.writeSettingsFile();
+    assert.deepEqual(changes,[]);
+    const merge = [...w.Modal.active.element.querySelectorAll('button')].find(b=>b.textContent==='Merge disk changes');
+    merge.click();
+    assert.equal(field.value,'late');
+    assert.equal(doc.querySelector('#settingsEditor-audioVolume').value,'0.25');
+    assert.match(doc.querySelector('#settingsEditorStatus').textContent,/username/);
+    assert.deepEqual(changes,[]);
+    await w.writeSettingsFile();
+    assert.deepEqual(changes,[['late',0.25,'retain',2]]);
+    assert.equal(w.profile.revision,3);
+});
+test('Settings: discarding an interrupted draft opens the new disk revision, with or without a merge', async t => {
+    for (const merge of [false,true]) {
+        const {w,doc,bridge,timers} = ui(t);
+        bridge.refresh = async () => ({...w.profile,revision:2,settings:{...w.settings,username:'on disk',custom:'retained'}});
+        const writes = [];
+        bridge.settings = async (data,revision) => {
+            writes.push([data.username,data.custom,revision]);
+            return {settings:data,revision:3};
+        };
+        await w.openSettings();
+        const refresh = w.reloadUI();
+        doc.querySelector('#settingsEditor-username').value = 'discard this';
+        await refresh;
+        w.Modal.active.close();
+        if (merge) w.Modal.active.element.querySelector('button').click();
+        w.Modal.active.close();
+        for (const job of [...timers.jobs.values()]) if (job.ms === 100) job.fn();
+        await w.openSettings();
+        const field = doc.querySelector('#settingsEditor-username');
+        assert.equal(field.value,'on disk');
+        assert.deepEqual(writes,[]);
+        field.value = 'new draft';
+        await w.writeSettingsFile();
+        assert.deepEqual(writes,[['new draft','retained',2]]);
+    }
 });
 
 const stat = { mtime: new Date(), size: 1, isFile: () => true,
@@ -584,6 +698,47 @@ test('File list: a transient directory failure allows the next read', async t =>
     io.readdir = async () => [];
     await display.readFS('/ok');
     assert.equal(display.dirpath, '/ok');
+});
+test('File list: a missing child allows Back and Disks even while detached', async t => {
+    const {display,io,w} = ui(t);
+    display.detached = true;
+    io.readdir = async dir => {
+        if (dir === '/ok') return [];
+        throw Error('gone');
+    };
+    await display.readFS('/ok');
+    await display.readFS('/ok/gone');
+    display.toggleHidedotfiles();
+    const buttons = () => [...display.filesContainer.querySelectorAll('button')];
+    assert.deepEqual(buttons().map(b=>b.textContent),['Retry','Back','Disks']);
+    buttons()[1].click();
+    await tick();
+    assert.equal(display.failed,false);
+    assert.equal(display.dirpath,'/ok');
+    await display.readFS('/ok/gone');
+    w.si.blockDevices = async () => [{mount:'/disk'}];
+    buttons()[2].click();
+    await tick();
+    assert.equal(display.failed,false);
+    assert.equal(display.rows[0].path,'/disk');
+});
+test('File list: focus follows a path through resort, removal and unrelated refreshes', async t => {
+    const {display,doc,io} = ui(t);
+    const names = ['b.txt','c.txt'];
+    Object.assign(io,{readdir:async()=>names,lstat:async()=>stat});
+    await display.readFS('/work');
+    doc.querySelector('[aria-label="b.txt"]').focus();
+    names.unshift('a.txt');
+    await display.readFS('/work',true);
+    assert.equal(doc.activeElement.title,'b.txt');
+    names.splice(1,1);
+    await display.readFS('/work',true);
+    assert.equal(doc.activeElement.title,'c.txt');
+    const other = doc.createElement('input');
+    doc.body.append(other);
+    other.focus();
+    await display.readFS('/work',true);
+    assert.equal(doc.activeElement,other);
 });
 
 test('Disk usage: fallback displays used divided by size', async t => {
@@ -777,6 +932,40 @@ test('PDF viewer: next page requested during rendering is drawn when ready', t =
     reader.onNextPage();
     finish();
     assert.deepEqual(pages, [1, 2]);
+});
+test('PDF viewer: a page failure leaves the canvas usable and services queued navigation', async t => {
+    const {w,load,doc} = ui(t);
+    const {DocReader} = load('docReader');
+    doc.body.insertAdjacentHTML('beforeend','<div id="modal_test"><div class="pdf_container"><canvas class="pdf_canvas"></canvas></div>'+
+        ['page_num','page_count','previous_page','next_page','zoom_in','zoom_out']
+            .map(cls=>`<button class="${cls}"></button>`).join('')+'</div>');
+    const canvas = doc.querySelector('canvas');
+    canvas.getContext = () => ({});
+    const rendered = [];
+    const pdf = {numPages:3,async getPage(n) {
+        if (n===2) throw Error('damaged page');
+        return {getViewport:()=>({height:20,width:10}),render() {
+            rendered.push(n);
+            return {promise:Promise.resolve()};
+        }};
+    }};
+    w.pdfjsLib = {GlobalWorkerOptions:{},getDocument:()=>({promise:Promise.resolve(pdf),destroy:async()=>{}})};
+    const reader = new DocReader({modalId:'test',path:'/fixture'});
+    await tick();
+    reader.onNextPage();
+    await tick();
+    assert.equal(doc.querySelector('.pdf_container').textContent,'damaged page');
+    assert.ok(canvas.isConnected && canvas.hidden);
+    reader.onNextPage();
+    await tick();
+    reader.onPrevPage();
+    reader.onPrevPage();
+    await tick();
+    assert.deepEqual(rendered,[1,3,1]);
+    assert.ok(canvas.isConnected && !canvas.hidden);
+    assert.equal(canvas.getAttribute('aria-label'),'Page 1 of 3');
+    assert.equal(doc.querySelector('.pdf_container').textContent,'');
+    reader.dispose();
 });
 
 // The replacement transport uses a per-session subscription, no network socket.
@@ -1549,10 +1738,12 @@ test('Settings: invalid shortcut flags cannot turn a disabled command on', async
 });
 test('Settings: external changes while the rest of the profile loads cannot be overwritten', async t => {
     const p = await profile(t);
-    const read = p.read.bind(p);
+    // Each refresh stages the new snapshot on its own Profile.
+    const prototype = Object.getPrototypeOf(p);
+    const read = prototype.read;
     const replacement = '{"username":"changed in another editor"}';
-    t.mock.method(p, 'read', async (file, fallback) => {
-        const result = await read(file, fallback);
+    t.mock.method(prototype, 'read', async function (file, fallback) {
+        const result = await read.call(this, file, fallback);
         if (file === p.config) await fsPromises.writeFile(file, replacement);
         return result;
     });
@@ -1571,6 +1762,82 @@ test('Settings: malformed UTF-8 is preserved; a corrected UTF-8 profile with BOM
     await p.load();
     assert.equal(p.settings.username,'Óscar');
     assert.equal(p.invalidSettings,false);
+});
+test('Keyboard: all stock layouts follow terminal erase and cursor modes; literal mappings are preserved', t => {
+    const {w,doc,input} = ui(t);
+    for (const name of Object.keys(w.profile.layouts)) {
+        w.remakeKeyboard(name);
+        const keys = [...doc.querySelectorAll('.keyboard_key')];
+        const arrows = keys.filter(k=>/^\x1bO[ABCD]$/.test(k.dataset.cmd));
+        assert.equal(arrows.length,4,name);
+        const back = keys.filter(k=>k.dataset.cmd==='\b');
+        assert.ok(back.length,name);
+        const state = w.keyboard.container.dataset;
+        for (const key of back) {
+            w.keyboard.pressKey(key);
+            state.isCtrlOn = 'true';
+            w.keyboard.pressKey(key);
+            state.isCtrlOn = 'false';
+            assert.deepEqual(input.splice(0),['\x7f','\b'],name);
+        }
+        for (const applicationCursorKeysMode of [false,true]) {
+            w.term.term.modes = {applicationCursorKeysMode};
+            for (const key of arrows) {
+                const direction = key.dataset.cmd.at(-1);
+                w.keyboard.pressKey(key);
+                state.isCtrlOn = state.isShiftOn = 'true';
+                w.keyboard.pressKey(key);
+                state.isCtrlOn = state.isShiftOn = 'false';
+                assert.deepEqual(input.splice(0),[(applicationCursorKeysMode ? '\x1bO' : '\x1b[')+direction,
+                    '\x1b[1;6'+direction],name);
+            }
+        }
+    }
+    w.remakeKeyboard('en-US');
+    w.keyboard.container.dataset.isCtrlOn = 'true';
+    w.keyboard.pressKey(doc.querySelector('[data-cmd="h"]'));
+    w.keyboard.container.dataset.isCtrlOn = 'false';
+    w.keyboard.pressKey({dataset:{cmd:'\b'}});
+    assert.deepEqual(input,['\b','\b']);
+});
+test('Keyboard: pending and repeating keys stop across shell, dialog, field and touch handoffs', async t => {
+    const {w,doc,input,timers,open} = ui(t);
+    w.remakeKeyboard('en-US');
+    const key = doc.querySelector('[data-cmd="a"]');
+    const down = () => key.onmousedown({preventDefault:noop});
+    const repeat = () => {
+        timers.jobs.get(key.holdTimeout).fn();
+        assert.ok(timers.jobs.has(key.holdInterval));
+    };
+    down();
+    w.useAppShortcut('FUZZY_SEARCH');
+    assert.ok(!timers.jobs.has(key.holdTimeout));
+    down();
+    repeat();
+    w.Modal.active.close();
+    assert.ok(!timers.jobs.has(key.holdInterval));
+    assert.deepEqual(input,['a']);
+    await open('first.txt');
+    down();
+    repeat();
+    await open('second.txt');
+    assert.ok(!timers.jobs.has(key.holdInterval));
+    down();
+    w.Modal.active.element.querySelector('button').focus();
+    assert.ok(!timers.jobs.has(key.holdTimeout));
+    const touch = type => key.dispatchEvent(Object.assign(new w.Event(type,{bubbles:true}),{changedTouches:[{target:key}]}));
+    touch('touchstart');
+    repeat();
+    touch('touchcancel');
+    assert.ok(!timers.jobs.has(key.holdInterval));
+    assert.deepEqual(input,['a']);
+    const state = w.keyboard.container.dataset;
+    state.isAltOn = state.isShiftOn = 'true';
+    down();
+    w.dispatchEvent(new w.Event('blur'));
+    assert.equal(state.isAltOn,'false');
+    assert.equal(state.isShiftOn,'false');
+    assert.ok(!timers.jobs.has(key.holdTimeout));
 });
 test('Keyboard: virtual editing preserves surrogate pairs, bounds the caret and excludes control bytes', async t => {
     const {w,open,doc,input} = ui(t);
@@ -1746,6 +2013,31 @@ for (const initial of ['Fira Mono', 'Fira Code']) {
         assert.equal(nextId,2); // Includes ID zero; no duplicate on same-font refresh.
     });
 }
+
+test('Themes: reject invalid terminal options before preview and roll back an unexpected renderer failure', async t => {
+    const {w,bridge} = ui(t);
+    const {validTheme} = require('./src/profile');
+    const theme = w.profile.themes.tron;
+    for (const bad of [{lineHeight:0.9},{lineHeight:'2'},{cursorStyle:'bad'},{fontSize:-1},{cursorBlink:1}]) {
+        assert.equal(validTheme({...theme,terminal:{...theme.terminal,...bad}}),false);
+    }
+    assert.ok(validTheme({...theme,terminal:{...theme.terminal,lineHeight:1.25}}));
+    const refresh = bridge.refresh;
+    bridge.refresh = async () => {
+        const next = await refresh();
+        next.themes.custom = JSON.parse(source('assets/themes/cyborg.json'));
+        return next;
+    };
+    w.term.applyTheme = () => { if (w.settings.theme === 'custom') throw Error('failed preview'); };
+    await w.themeChanger('custom');
+    assert.equal(w.settings.theme,'tron');
+    assert.equal(w.theme.terminal.fontFamily,theme.terminal.fontFamily);
+    assert.equal(w.Modal.active.message,'failed preview');
+    w.Modal.active.close();
+    await w.reloadUI();
+    assert.equal(w.settings.theme,'tron');
+    assert.equal(w.Modal.active,undefined);
+});
 
 // Drive the actual renderer refresh and terminal appearance implementation with
 // an xterm parser. Chromium smoke tests also exercise sizing and the native PTY.
@@ -1993,11 +2285,30 @@ test('macOS processes: map BSD states and elapsed times to local dialog timestam
     const {list, all} = parseProcesses(rows.join('\n'), false, now);
     assert.equal(all, rows.length);
     assert.deepEqual(list[0], {pid:1, cpu:0, mem:0.1, name:'app name', user:'_user',
-        state:'running', started:'2026-01-08 12:30:10'});
+        state:'running', started:'2026-01-08 12:30:10', startedMs:now-5000});
     assert.equal(list[1].started, '2026-01-08 11:28:12');
     assert.equal(list[2].started, '2026-01-01 23:21:24');
     assert.deepEqual(list.map(p => p.state),
         ['running','sleeping','stopped','paging','dead','zombie','blocked','blocked','unknown']);
+});
+test('Process table: the repeated fall-back hour preserves elapsed time through worker projection', async t => {
+    const {w,doc,load} = ui(t);
+    const {Toplist} = load('toplist');
+    w.si.processes = async () => ({list:[],all:0});
+    const panel = new Toplist('panel');
+    await tick();
+    panel.processList();
+    await tick();
+    for (const suffix of ['-04:00','-05:00']) {
+        const now = Date.parse(`2026-11-01T01:35:00${suffix}`);
+        const sample = processList(parseProcesses('17 1.0 1.0 user 05:00 S /bin/app',false,now),'grouped');
+        assert.equal(sample.list[0].startedMs,now-300000);
+        // Force an ambiguous wall-clock label on hosts in any timezone.
+        sample.list[0].started = '2026-11-01 01:30:00';
+        w.Date.now = () => now;
+        panel.details(sample.list);
+        assert.equal(doc.querySelector('#processList .runtime').textContent,'00:00:05:00');
+    }
 });
 test('macOS processes: request only displayed fields without a shell or command arguments', async () => {
     for (const view of ['top', 'topGrouped', undefined, 'grouped']) {
@@ -2244,6 +2555,68 @@ test('Globe: two lookups fill all 300 available pins from 301 known locations', 
     assert.deepEqual(batches.flat(),peers);
     await panel.updateConns();
     assert.equal(batches.length,2);
+});
+test('Globe: batch output across chunks, bound pending work and expire points without evicting the endpoint', async t => {
+    const {w,load,bridge,timers} = ui(t,{experimentalGlobeFeatures:true});
+    const {LocationGlobe,CanvasGlobe} = load('locationGlobe');
+    const globe = Object.assign(Object.create(CanvasGlobe.prototype),{pins:[],markers:[],options:{maxPins:4,maxMarkers:3}});
+    const panel = Object.assign(Object.create(LocationGlobe.prototype),{globe,queued:new Set(),recent:new Set(),locationEpoch:0});
+    w.mods.netstat.offline = false;
+    const endpoint = globe.addMarker(0,0);
+    const batch = pending(), calls = [];
+    bridge.lookup = async ips => { calls.push([...ips]); return batch.promise; };
+    timers.jobs.clear();
+    panel.addTemporaryConnectedMarker('192.0.2.1');
+    assert.equal(timers.jobs.size,0);
+    w.profile.geoAvailable = true;
+    const burst = () => {
+        for (let i=0;i<384;i++) panel.addTemporaryConnectedMarker(`192.0.2.${1+i%32}`);
+    };
+    burst();
+    assert.equal(timers.jobs.size,1);
+    timers.jobs.get(panel.lookupTimer).fn();
+    burst();
+    assert.equal(panel.queued.size,0);
+    for (let i=0;i<500;i++) panel.addTemporaryConnectedMarker(`198.51.${i>>8}.${i%256}`);
+    assert.equal(panel.queued.size+panel.recent.size,256);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].length,32);
+    batch.release(Object.fromEntries(calls[0].map(ip=>[ip,{latitude:0,longitude:0}])));
+    await tick();
+    assert.deepEqual([globe.pins.length,globe.markers.length],[2,3]);
+    assert.equal(globe.markers[0],endpoint);
+    [...timers.jobs.values()].find(job=>job.ms===3000).fn();
+    assert.deepEqual([globe.pins.length,globe.markers.length],[0,1]);
+    for (let i=0;i<10;i++) {
+        globe.addPin(0,i);
+        globe.addMarker(0,i);
+    }
+    assert.deepEqual([globe.pins.length,globe.markers.length],[4,3]);
+    assert.ok(endpoint.removed);
+});
+test('Globe: an offline transition invalidates an in-flight batch and permits the next lookup', async t => {
+    const {w,load,doc,bridge,timers} = ui(t,{experimentalGlobeFeatures:true});
+    const {LocationGlobe,CanvasGlobe} = load('locationGlobe');
+    const globe = Object.assign(Object.create(CanvasGlobe.prototype),{pins:[],markers:[],options:{maxPins:4,maxMarkers:3}});
+    const panel = Object.assign(Object.create(LocationGlobe.prototype),{globe,queued:new Set(),recent:new Set(),locationEpoch:0});
+    doc.body.insertAdjacentHTML('beforeend','<div id="mod_globe"><i class="mod_globe_headerInfo"></i></div>');
+    w.profile.geoAvailable = true;
+    w.mods.netstat.offline = false;
+    const first = pending(), ip = '192.0.2.1', locations = {[ip]:{latitude:2,longitude:4}};
+    bridge.lookup = () => first.promise;
+    panel.addTemporaryConnectedMarker(ip);
+    timers.jobs.get(panel.lookupTimer).fn();
+    w.mods.netstat.offline = true;
+    panel.updateLoc();
+    w.mods.netstat.offline = false;
+    panel.addTemporaryConnectedMarker(ip);
+    first.release(locations);
+    await tick();
+    assert.deepEqual([globe.markers.length,globe.pins.length],[0,0]);
+    bridge.lookup = async () => locations;
+    timers.jobs.get(panel.lookupTimer).fn();
+    await tick();
+    assert.deepEqual([globe.markers.length,globe.pins.length],[1,1]);
 });
 test('Globe: on 60 Hz macOS, draw once per CPU chart time step and skip missed frames', t => {
     const {w,load,timers} = ui(t);

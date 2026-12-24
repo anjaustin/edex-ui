@@ -62,7 +62,7 @@ class FilesystemDisplay {
             if (dir === this.dirpath && !this.loading && !this.disks) this.readFS(dir, true);
         });
         document.getElementById("fs_space_bar").addEventListener("click", () => {
-            if (this.disks) this.readFS(this.dirpath);
+            if (this.disks) this.readFS(this.dirpath || window.term?.cwd);
         });
         this.filesContainer.addEventListener("scroll", () => this.drawVisible());
         window.addEventListener("resize", () => this.drawVisible(true));
@@ -95,17 +95,33 @@ class FilesystemDisplay {
         } catch (error) {
             if (generation !== this.generation) return;
             this.failed = true;
+            this.disks = false;
             this.cwd = [];
             this.rows = null;
-            const retry = document.createElement("button");
-            retry.textContent = "Retry";
-            retry.addEventListener("click", () => this.readFS(dir));
+            const hadFocus = this.filesContainer.contains(document.activeElement);
+            this.filesContainer.classList.remove("disks");
+            this.filesContainer.replaceChildren();
+            const button = (label, action) => {
+                const control = document.createElement("button");
+                control.textContent = label;
+                control.addEventListener("click", action);
+                this.filesContainer.append(control);
+            };
+            button("Retry", () => this.readFS(dir));
+            // The main process still recognizes the last successful directory
+            // and its parent, even if this request lost a race with a rename.
+            const back = this.dirpath === dir ? this.parent : this.dirpath;
+            if (back && back !== dir) button("Back", () => this.readFS(back));
+            button("Disks", () => this.readDevices());
+            if (hadFocus) this.filesContainer.firstElementChild.focus();
             document.getElementById("fs_disp_title_dir").textContent = `Cannot read ${dir}`;
-            this.filesContainer.replaceChildren(retry);
             this.space_bar.text.textContent = error.message;
             this.space_bar.bar.value = 0;
         } finally {
-            if (generation === this.generation) this.loading = false;
+            if (generation === this.generation) {
+                this.loading = false;
+                window.activeFuzzyFinder?.refresh();
+            }
         }
     }
 
@@ -115,19 +131,27 @@ class FilesystemDisplay {
     }
     toggleHidedotfiles() {
         window.settings.hideDotfiles = document.getElementById("filesystem").classList.toggle("hideDotfiles");
-        if (!this.disks) this.render(this.cwd);
+        if (!this.disks && !this.failed) this.render(this.cwd);
     }
     async readDevices() {
         const generation = ++this.generation;
-        this.loading = false;
+        this.loading = true;
         try {
             const devices = await window.si.blockDevices();
             if (this.generation !== generation) return;
+            this.failed = false;
             this.render(devices.filter(d => d.mount).map(d => ({
                 name: d.label || d.mount, path: d.mount, category: "dir",
                 type: d.removable ? "usb" : d.type === "rom" ? "rom" : "disk"
             })), true);
-        } catch (error) { this.warning(error); }
+        } catch (error) {
+            if (generation === this.generation) this.warning(error);
+        } finally {
+            if (generation === this.generation) {
+                this.loading = false;
+                window.activeFuzzyFinder?.refresh();
+            }
+        }
     }
     render(entries, disks = false, quiet = false) {
         this.disks = disks;
@@ -138,6 +162,7 @@ class FilesystemDisplay {
             ...entries.filter(e => !e.hidden || !window.settings.hideDotfiles)
         ];
         this.drawVisible(true);
+        if (!this.loading) window.activeFuzzyFinder?.refresh();
         if (!quiet) window.audioManager.folder.play();
     }
 
@@ -151,23 +176,33 @@ class FilesystemDisplay {
             this.first = undefined;
             return;
         }
+        // Rows from a wider layout can force extra implicit columns into
+        // gridTemplateColumns. Keep only the last row positioned while we
+        // measure, so Chromium retains the scroll range and focused element.
+        if (force) {
+            for (const child of container.children) {
+                if (child !== container.lastElementChild) child.style.gridRowStart = "";
+            }
+        }
         const css = getComputedStyle(container);
         const pitch = parseFloat(css.gridAutoRows) + parseFloat(css.rowGap);
         const columns = Math.max(1, css.gridTemplateColumns.split(" ").length);
         const virtual = !this.disks && pitch > 0 && container.clientHeight > 0;
-        const first = virtual ? Math.max(0, Math.floor(container.scrollTop / pitch) - 1) : 0;
+        const first = virtual ? Math.max(0, Math.min(Math.ceil(this.rows.length / columns) - 1,
+            Math.floor(container.scrollTop / pitch) - 1)) : 0;
         const last = virtual ? first + Math.ceil(container.clientHeight / pitch) + 3 : Infinity;
         if (!force && this.first === first) return;
         this.first = first;
+        const focused = document.activeElement;
+        const restore = focused.parentElement === container;
+        const previousIndex = Number(focused.dataset.rowIndex) || 0;
+        let replacement;
         const nodes = document.createDocumentFragment();
         const end = Math.min(this.rows.length, last * columns);
         for (let index = first * columns; index < end; index++) {
             const row = this.rows[index];
             const block = document.createElement("div");
-            if (virtual) {
-                block.style.gridRowStart = Math.floor(index / columns) + 1;
-                block.style.gridColumnStart = index % columns + 1;
-            }
+            if (virtual) block.style.gridRowStart = Math.floor(index / columns) + 1;
             block.className = `fs_disp_${row.type}` + (row.hidden ? " hidden" : "");
             let icon = this.edexIcons[row.type.replace(/^edex-/, "")] || this.icons[row.type];
             let label = row.type;
@@ -192,6 +227,9 @@ class FilesystemDisplay {
                 block.append(heading);
             });
             block.title = row.name;
+            block.dataset.rowKey = row.path ?? row.type;
+            block.dataset.rowIndex = index;
+            if (restore && block.dataset.rowKey === focused.dataset.rowKey) replacement = block;
             block.tabIndex = 0;
             block.setAttribute("role", "button");
             block.setAttribute("aria-label", row.name);
@@ -210,6 +248,11 @@ class FilesystemDisplay {
             nodes.append(spacer);
         }
         container.replaceChildren(nodes);
+        if (restore && end > first * columns) {
+            // Keep focus in the current viewport if the old entry disappeared.
+            const index = Math.max(first * columns, Math.min(previousIndex, end - 1));
+            (replacement || container.children[index - first * columns]).focus({preventScroll:true});
+        }
     }
 
     quote(file) {

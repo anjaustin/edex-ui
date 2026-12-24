@@ -19,6 +19,8 @@ class LocationGlobe {
         this.lastgeo = {};
         this.conns = [];
         this.locationEpoch = 0;
+        this.queued = new Set();
+        this.recent = new Set();
 
 
         setTimeout(() => {
@@ -170,21 +172,52 @@ class LocationGlobe {
         this.globe.addMarker(randomLat, randomLong, '');
         this.globe.addMarker(randomLat - 20, randomLong + 150, '', true);
     }
-    async addTemporaryConnectedMarker(ip) {
-        if (!this.globe || window.mods.netstat.offline) return;
+    addTemporaryConnectedMarker(ip) {
+        if (!this.globe || !window.profile.geoAvailable || window.mods.netstat.offline) return;
+        // Bound both the queue and the short-lived cache (including misses).
+        if (this.recent.has(ip) || this.recent.size + this.queued.size >= 256) return;
+        this.queued.add(ip);
+        this.scheduleLookup();
+    }
+    scheduleLookup() {
+        if (this.lookupTimer || this.lookingUp || !this.queued.size) return;
+        this.lookupTimer = setTimeout(() => {
+            this.lookupTimer = undefined;
+            this.flushMarkers();
+        }, 50);
+    }
+    async flushMarkers() {
+        const batch = [...this.queued];
+        this.queued.clear();
         const epoch = this.locationEpoch;
-        const geo = (await window.edex.lookup([ip]).catch(() => ({})))[ip];
-        if (epoch !== this.locationEpoch || window.mods.netstat.offline) return;
-        if (Number.isFinite(geo?.latitude) && Number.isFinite(geo.longitude)) {
-            const lat = Number(geo.latitude);
-            const lon = Number(geo.longitude);
-
-            const pin = this.globe.addPin(lat, lon, "", 1.2);
-            const mark = this.globe.addMarker(lat, lon, '', true);
-            setTimeout(() => {
-                pin.remove();
-                mark.remove();
+        const stale = () => epoch !== this.locationEpoch || window.mods.netstat.offline ||
+            !window.profile.geoAvailable || !window.settings.experimentalGlobeFeatures;
+        if (stale() || !batch.length) return;
+        this.lookingUp = true;
+        for (const ip of batch) this.recent.add(ip);
+        const points = [];
+        const globe = this.globe;
+        try {
+            const locations = await window.edex.lookup(batch);
+            if (stale()) return;
+            for (const ip of batch) {
+                if (globe.pins.length >= (globe.maxPins ?? globe.options.maxPins) ||
+                    globe.markers.length >= (globe.maxMarkers ?? globe.options.maxMarkers)) break;
+                const geo = locations[ip];
+                if (!Number.isFinite(geo?.latitude) || !Number.isFinite(geo.longitude)) continue;
+                points.push(globe.addPin(geo.latitude, geo.longitude, "", 1.2));
+                points.push(globe.addMarker(geo.latitude, geo.longitude, "", true));
+            }
+        } catch (error) {
+            console.warn(error);
+        } finally {
+            this.lookingUp = false;
+            if (epoch === this.locationEpoch) setTimeout(() => {
+                if (epoch !== this.locationEpoch) return;
+                for (const ip of batch) this.recent.delete(ip);
+                for (const item of points) if (!item.removed) item.remove();
             }, 3000);
+            this.scheduleLookup();
         }
     }
     removeMarkers() {
@@ -204,6 +237,10 @@ class LocationGlobe {
         document.getElementById("mod_globe").classList.toggle("offline", offline);
         if (offline) {
             this.locationEpoch++;
+            this.queued?.clear();
+            this.recent?.clear();
+            clearTimeout(this.lookupTimer);
+            this.lookupTimer = undefined;
             this.nextLookupIP = undefined;
             header.textContent = "(OFFLINE)";
             this.removePins();
@@ -292,9 +329,9 @@ class CanvasGlobe {
         this.domElement.height = height;
         this.tick();
     }
-    addPin(lat, lon) { return this.place(this.pins, lat, lon); }
-    addMarker(lat, lon) { return this.place(this.markers, lat, lon); }
-    place(list, lat, lon) {
+    addPin(lat, lon) { return this.place(this.pins, lat, lon, this.options.maxPins); }
+    addMarker(lat, lon) { return this.place(this.markers, lat, lon, this.options.maxMarkers); }
+    place(list, lat, lon, limit) {
         const theta = (180 - lon) * Math.PI / 180;
         const phi = (90 - lat) * Math.PI / 180;
         const point = {
@@ -306,6 +343,7 @@ class CanvasGlobe {
             }
         };
         list.push(point);
+        if (list.length > limit) list[0].remove();
         return point;
     }
     tick() {
@@ -341,5 +379,5 @@ class CanvasGlobe {
 }
 
 module.exports = {
-    LocationGlobe
+    LocationGlobe, CanvasGlobe
 };

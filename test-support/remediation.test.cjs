@@ -73,6 +73,54 @@ test("Settings: two drafts of one revision cannot both publish", async t => {
     await assert.rejects(submit("old"), /changed|reload/i);
     assert.equal(JSON.parse(await fs.readFile(p.config)).username,"first");
 });
+test("Settings: a failed refresh cannot associate old values with a new file identity", async t => {
+    const p = await new Profile(await fixture(t)).load();
+    const {revision,stat,settings,original} = p;
+    const external = JSON.stringify({...settings,username:"external"});
+    await fs.writeFile(p.config,external);
+    const read = Profile.prototype.read;
+    const hook = t.mock.method(Profile.prototype,"read",function(file,...args) {
+        if (file === p.shortcutsFile) throw Error("read interrupted");
+        return read.call(this,file,...args);
+    });
+    await assert.rejects(p.load(),/read interrupted/);
+    hook.mock.restore();
+    assert.equal(p.revision,revision);
+    assert.equal(p.stat,stat);
+    assert.equal(p.original,original);
+    assert.equal(p.settings,settings);
+    await assert.rejects(p.save({...settings,shell:process.execPath},revision),/changed/);
+    assert.equal(await fs.readFile(p.config,"utf8"),external);
+    await p.load();
+    assert.equal(p.revision,revision+1);
+    assert.equal(p.settings.username,"external");
+});
+test("Settings: an identical replacement during validation requires retry but keeps the draft revision", async t => {
+    const p = await new Profile(await fixture(t)).load();
+    const revision = p.revision;
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const stat = fs.stat;
+    const hook = t.mock.method(fs,"stat",async (file,...args) => {
+        if (file===p.dir) {
+            hook.mock.restore();
+            started.resolve();
+            await resume.promise;
+        }
+        return stat(file,...args);
+    });
+    const draft = {...p.settings,shell:process.execPath,username:"retry"};
+    const saving = p.save(draft,revision);
+    await started.promise;
+    try {
+        await fs.copyFile(p.config,p.config+".new");
+        await fs.rename(p.config+".new",p.config);
+        await p.load();
+    } finally { resume.resolve(); }
+    await assert.rejects(saving,/reloaded during validation/);
+    assert.equal(p.revision,revision);
+    await p.save(draft,revision);
+    assert.equal(JSON.parse(await fs.readFile(p.config)).username,"retry");
+});
 test("Settings: defaults never assign a login argument to an unrelated shell", () => {
     const select = data => validateSettings(data,process.cwd()).shellArgs;
     assert.deepEqual(select({shell:"dash"}),[]);

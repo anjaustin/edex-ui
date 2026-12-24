@@ -92,9 +92,12 @@ class Terminal {
                 window.audioManager.stdout.play();
                 this.lastSound = performance.now();
             }
-            if (window.settings.experimentalGlobeFeatures && window.mods.globe) {
-                const ips = value.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
-                for (const ip of new Set(ips.slice(0, 32))) window.mods.globe.addTemporaryConnectedMarker(ip);
+            if (window.settings.experimentalGlobeFeatures && window.profile.geoAvailable && window.mods.globe) {
+                let count = 0;
+                for (const [ip] of value.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) {
+                    window.mods.globe.addTemporaryConnectedMarker(ip);
+                    if (++count === 32) break;
+                }
             }
         } else if (type === "cwd" || type === "fallback") {
             this.cwd = value;

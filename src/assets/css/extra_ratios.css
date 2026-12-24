@@ -96,10 +96,6 @@
         letter-spacing: 0;
         column-gap: 0;
     }
-    section#filesystem {
-        display: none;
-    }
-
     div.keyboard_row#row_1 > div.keyboard_enter {
         height: 4.9vh;
         left: 0.1vh

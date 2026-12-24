@@ -10,6 +10,8 @@ The middle panel is a real terminal. eDEX starts one shell when the terminal is 
 
 These are the defaults when the terminal has the keyboard. A dialog takes over both physical and on-screen input until you close it. Use **Tab** and **Shift+Tab** to move between controls and **Escape** to close the front dialog.
 
+Held on-screen keys stop repeating when focus changes. Release and press again to type in the new field. In the terminal, the standard Backspace key sends DEL, **Ctrl+Backspace** sends Ctrl+H, and arrows follow the foreground program’s cursor-key mode.
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+Shift+C | Copy selected terminal text |
@@ -40,6 +42,8 @@ Review `shell` shortcuts carefully. Their `action` goes straight to the foregrou
 ## Browsing and editing files
 
 Click a folder, `..`, or **Disks** and a volume to browse. You can also focus an entry and press **Enter** or **Space**. Browsing never types a `cd` command. To change the shell’s directory, run `cd` at the prompt.
+
+If a folder disappears, choose **Retry**, **Back** (when a previous location is available) or **Disks**. If the listing changes during Search, select a result again before inserting its path.
 
 On Linux and macOS the panel follows changes to the shell’s working directory when available. A later directory change can take you back to the shell’s location. **FILESYSTEM (DETACHED)** means eDEX cannot read that location. Windows starts in this mode; you can still browse.
 
@@ -80,6 +84,8 @@ This isolates eDEX settings. The shell still runs as you and can read your usual
 2. Check the status. If you edited a field during the save, **Newer settings are unsaved** means you need to save again.
 3. Choose **Reload UI** for appearance, keyboard, clock, audio and file display changes. Use **Restart eDEX** for a new shell, initial directory, environment, display or window mode.
 
+If you type while **Reload UI** is reading the profile, your draft stays open. When the settings file also changed, choose **Merge disk changes**. This fills untouched fields from disk and keeps your edits in fields that changed in both places. Review the fields named in the status message, then choose **Save to Disk**. Merging alone leaves the file untouched.
+
 For example, to start in a window, set `allowWindowed` to `true` and `forceFullscreen` to `false`, save and restart. **F11** now switches modes. `keepGeometry` constrains the window to 16:9. With `forceFullscreen` and `allowWindowed` both enabled, eDEX remembers the fullscreen choice in `lastWindowState.json`. `monitor` starts at zero; **Automatic** selects the primary display.
 
 `nointro` skips the boot animation and `nocursor` hides the pointer. The launch flags `--nointro` and `--nocursor` enable those options for that run. `npm start` always passes `--nointro`. Use `node test-support/run-smoke.cjs --intro` after bundling to exercise the animation with a test profile.
@@ -108,6 +114,8 @@ eDEX adds missing bundled files on load and preserves existing copies. A damaged
 
 Click **Top Processes** to open the sortable table. Click a heading to cycle through descending, ascending and default order. The task count and top five share a sample. On Apple silicon, `N/A` means the monitor cannot verify the reported CPU frequency.
 
+`excludeThreadsFromToplist` groups rows only when the system monitor supplies thread group IDs. It has no effect on providers that already return one row per process.
+
 **Network Status** selects an active IPv4 interface. `iface` lets you prefer one. **OFFLINE** means no suitable interface was found. **LOCAL** is expected with the default `onlineServices: false`; local traffic counters still work.
 
 Enabling `onlineServices` permits two external checks:
@@ -117,7 +125,7 @@ Enabling `onlineServices` permits two external checks:
 
 **World View** uses local geolocation data. Supply a licensed `geoIPcache/GeoLite2-City.mmdb` under your profile and restart. eDEX does not download it. With that database, established peers can appear even with external probes off. Your own coordinates require a successful public IP lookup and a matching database entry; otherwise they can show **UNKNOWN**.
 
-Enable `experimentalGlobeFeatures` to plot temporary markers for IPv4 addresses found in terminal output. Those lookups use the same local database.
+Enable `experimentalGlobeFeatures` to plot temporary markers for IPv4 addresses found in terminal output. eDEX batches lookups, skips duplicates and limits the number of markers. It skips these lookups entirely when the local database is missing.
 
 These settings govern the panels. Programs you run in the shell have their own network access.
 
@@ -131,6 +139,6 @@ These settings govern the panels. Programs you run in the shell have their own n
 | Reload or restart blocked | Finish pending saves. Save or explicitly discard edits in Settings and every open editor, then retry. |
 | Changed on disk or a recovery path is shown | Copy your draft somewhere private first. Preserve the current file and any named recovery copy. Close the stale draft, reload Settings or reopen the file, then compare and merge. |
 
-Settings and the editor check both the displaced file and the replacement. A competing write can make an edit briefly visible before rollback. Another program can keep writing through an open file descriptor. Avoid editing the same file in two programs at once.
+Settings and the editor check both the displaced file and the replacement. A competing write can make an edit briefly visible before rollback. Closing eDEX waits for these checks and any rollback to finish. If an edit remains unsaved, choose **Keep editing** to review it before closing. Another program can keep writing through an open file descriptor. Avoid editing the same file in two programs at once.
 
 For a repeatable problem, see [reporting a problem](../CONTRIBUTING.md#reporting-a-problem). Keep private data and security details out of public reports.

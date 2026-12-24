@@ -87,11 +87,42 @@ async function start({ show = true, env, webgl = true } = {}) {
     ]) : null);
     const files = new Files(profile.dir, dir => send("directory-changed", dir));
     serve(files);
+    // A file exchange can still need verification, rollback and cleanup after
+    // the new contents become visible. Cover the whole operation, including
+    // simultaneous saves from different editors.
+    const pending = new Set();
+    const track = promise => {
+        pending.add(promise);
+        return promise.finally(() => pending.delete(promise));
+    };
+    let waiting = false, quitRequested = false;
+    const waitForWrites = quit => {
+        if (!waiting && !pending.size) return false;
+        quitRequested ||= quit;
+        if (!waiting) {
+            waiting = true;
+            Promise.allSettled(pending).then(() => setImmediate(() => {
+                waiting = false;
+                const quit = quitRequested;
+                quitRequested = false;
+                // Re-enter the normal close path: newer edits and failed
+                // saves must still get the renderer's unsaved-changes check.
+                if (quit) app.quit();
+                else if (!win.isDestroyed()) win.close();
+            }));
+        }
+        return true;
+    };
+    win.on("close", event => { if (waitForWrites(false)) event.preventDefault(); });
+    const deferQuit = event => { if (waitForWrites(true)) event.preventDefault(); };
+    app.on("before-quit", deferQuit);
+    // A renderer crash or forced window destruction bypasses "close".
+    app.on("will-quit", deferQuit);
     contents.setWindowOpenHandler(() => ({action: "deny"}));
     contents.on("will-navigate", event => event.preventDefault());
     contents.on("will-prevent-unload", event => {
+        if (waitForWrites(false)) return;
         restarting = false;
-        if (saving) return;
         const answer = dialog.showMessageBoxSync(win, {
             type: "warning", message: "Discard unsaved changes?", buttons: ["Keep editing", "Discard"],
             defaultId: 0, cancelId: 0
@@ -171,7 +202,7 @@ async function start({ show = true, env, webgl = true } = {}) {
         entries: await files.list(dir, terminal?.cwd ?? lastCwd), parent: path.dirname(dir)
     }));
     handle("open", file => files.open(file));
-    handle("save", (id, text) => files.save(id, text));
+    handle("save", (id, text) => track(files.save(id, text)));
     handle("release", id => files.close(id));
     handle("external", async file => {
         if (!files.entries.has(file) && file !== profile.config && file !== profile.shortcutsFile) throw Error("Invalid selection");
@@ -190,7 +221,7 @@ async function start({ show = true, env, webgl = true } = {}) {
         if (saving || !Number.isSafeInteger(revision)) throw Error("Settings unavailable");
         saving = true;
         try {
-            const value = await profile.save(data, revision);
+            const value = await track(profile.save(data, revision));
             return {settings:value, revision:profile.revision};
         } finally {
             saving = false;
@@ -202,7 +233,7 @@ async function start({ show = true, env, webgl = true } = {}) {
                 if (!settings.allowWindowed) return;
                 profile.fullscreen = !win.isFullScreen();
                 win.setFullScreen(profile.fullscreen);
-                await profile.saveWindowState();
+                await track(profile.saveWindowState());
                 return;
             case "debug": contents.toggleDevTools(); return;
             case "restart":
@@ -221,7 +252,7 @@ async function start({ show = true, env, webgl = true } = {}) {
     });
     handle("refresh", async () => {
         if (saving) throw Error("Wait for settings to finish saving.");
-        await profile.load();
+        await track(profile.load());
         return configuration();
     });
     handle("init", async () => {

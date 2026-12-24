@@ -18,8 +18,7 @@ function startedAt(elapsed, now) {
     if (!match) throw Error("Unexpected process elapsed time");
     const [, days = 0, hours = 0, minutes, seconds] = match;
     const age = Number(days)*86400 + Number(hours)*3600 + Number(minutes)*60 + Number(seconds);
-    const start = new Date(now - age*1000);
-    return new Date(start.getTime() - start.getTimezoneOffset()*60000).toISOString().slice(0,19).replace("T"," ");
+    return now - age*1000;
 }
 
 function parseProcesses(output, top, now = Date.now()) {
@@ -36,7 +35,9 @@ function parseProcesses(output, top, now = Date.now()) {
             const details = /^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(command);
             if (!details) throw Error("Missing process details");
             proc.user = details[1];
-            proc.started = startedAt(details[2], now);
+            proc.startedMs = startedAt(details[2], now);
+            const start = new Date(proc.startedMs);
+            proc.started = new Date(proc.startedMs - start.getTimezoneOffset()*60000).toISOString().slice(0,19).replace("T"," ");
             proc.state = states.get(details[3][0]) || "unknown";
             command = details[4];
         }

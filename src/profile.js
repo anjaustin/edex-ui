@@ -72,7 +72,15 @@ function validLayout(layout) {
 }
 
 function validTheme(theme) {
-    return theme?.colors && ["r", "g", "b"].every(key => {
+    const style = theme?.terminal;
+    if (!style || ![undefined, "block", "bar", "underline"].includes(style.cursorStyle)) return false;
+    for (const key of ["lineHeight", "fontSize", "letterSpacing"]) {
+        if (style[key] !== undefined && (!Number.isFinite(style[key]) || (key !== "letterSpacing" && style[key] < 1))) return false;
+    }
+    for (const key of ["cursorBlink", "allowTransparency"]) {
+        if (style[key] !== undefined && typeof style[key] !== "boolean") return false;
+    }
+    return theme.colors && ["r", "g", "b"].every(key => {
         const value = theme.colors[key];
         return Number.isFinite(value) && value >= 0 && value <= 255;
     }) && typeof theme.colors.light_black === "string" && !/["<>&]/.test(theme.colors.light_black) &&
@@ -170,15 +178,16 @@ class Profile {
     }
     async load() {
         if (this.loading || this.publishing) throw Error("Settings are busy. Retry reload.");
-        // Invalidate drafts before any await. A failed refresh must not allow a
-        // draft to use revision data from a partially loaded profile.
+        // Read into a separate profile so a failed refresh cannot change the
+        // file identity or bytes associated with a live settings draft.
         this.loading = true;
-        this.revision++;
         try {
-            return await this.readProfile();
-        } catch (error) {
-            this.invalidSettings = true;
-            throw error;
+            const next = await new Profile(this.dir).readProfile();
+            const unchanged = !this.invalidSettings && !next.invalidSettings &&
+                this.original !== undefined && next.original.equals(Buffer.from(this.original)) &&
+                isDeepStrictEqual(this.settings, next.settings);
+            next.revision = this.revision + (unchanged ? 0 : 1);
+            return Object.assign(this, next);
         } finally {
             this.loading = false;
         }
@@ -230,6 +239,7 @@ class Profile {
         await require("which")(value.shell);
         const text = JSON.stringify(value, null, 4);
         check();
+        if (this.stat !== stat) throw Error("Settings reloaded during validation. Retry saving.");
         this.publishing = true;
         try {
             this.stat = await atomicWrite(this.config, text, stat, original);

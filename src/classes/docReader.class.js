@@ -4,6 +4,9 @@ class DocReader {
         const modalElementId = "modal_" + opts.modalId;
         const path = opts.path;
         const canvas = document.getElementById(modalElementId).querySelector(".pdf_canvas");
+        const status = document.createElement("div");
+        status.setAttribute("role", "status");
+        canvas.before(status);
         const context = canvas.getContext('2d');
         const loadingTask = pdfjsLib.getDocument({ url: path, isEvalSupported: false,
             cMapUrl: "edex://ui/dist/cmaps/", cMapPacked: true, standardFontDataUrl: "edex://ui/dist/standard_fonts/",
@@ -14,10 +17,17 @@ class DocReader {
             rendering?.cancel();
             loadingTask.destroy().catch(console.warn);
         };
-        const failed = error => {
+        const finish = error => {
             if (closed) return;
+            rendering = undefined;
             pageRendering = false;
-            document.getElementById(modalElementId).querySelector(".pdf_container").textContent = error.message;
+            status.textContent = error ? error.message : "";
+            canvas.hidden = Boolean(error);
+            if (pageNumPending !== null) {
+                const next = pageNumPending;
+                pageNumPending = null;
+                this.renderPage(next);
+            }
         };
         let pdfDoc = null,
             pageNum = 1,
@@ -27,6 +37,7 @@ class DocReader {
 
         this.renderPage = (num) => {
             pageRendering = true;
+            document.getElementById(modalElementId).querySelector(".page_num").textContent = num;
             pdfDoc.getPage(num).then(page => {
                 if (closed) return;
                 try {
@@ -35,21 +46,15 @@ class DocReader {
                     canvas.width = viewport.width;
                     rendering = page.render({canvasContext: context, viewport});
                 } catch (error) {
-                    failed(error);
+                    finish(error);
                     return;
                 }
                 rendering.promise.then(() => {
                     if (closed) return;
                     canvas.setAttribute("aria-label", `Page ${num} of ${pdfDoc.numPages}`);
-                    pageRendering = false;
-                    if (pageNumPending !== null) {
-                        const next = pageNumPending;
-                        pageNumPending = null;
-                        this.renderPage(next);
-                    }
-                }, failed);
-            }, failed);
-            document.getElementById(modalElementId).querySelector(".page_num").textContent = num;
+                    finish();
+                }, finish);
+            }, finish);
         }
 
         this.queueRenderPage = (num) => {
@@ -102,7 +107,7 @@ class DocReader {
             pdfDoc = pdfDoc_;
             document.getElementById(modalElementId).querySelector(".page_count").textContent = pdfDoc.numPages;
             this.renderPage(pageNum);
-        }, failed);
+        }, finish);
     }
 }
 

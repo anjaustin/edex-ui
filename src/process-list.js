@@ -23,8 +23,8 @@ function processList({all, list}, view) {
         list = list.toSorted((a, b) => b.cpu - a.cpu || b.mem - a.mem).slice(0, 5);
         return {all, list: list.map(({pid, name, cpu, mem}) => ({pid, name, cpu, mem}))};
     }
-    return {all, list: list.map(({pid, tgid, name, user, cpu, mem, state, started}) =>
-        ({pid, tgid, name, user, cpu, mem, state, started}))};
+    return {all, list: list.map(({pid, tgid, name, user, cpu, mem, state, started, startedMs}) =>
+        ({pid, tgid, name, user, cpu, mem, state, started, startedMs}))};
 }
 
 module.exports = {processList};
